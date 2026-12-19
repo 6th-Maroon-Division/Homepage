@@ -35,12 +35,18 @@ export default function NotificationPreferencesPanel() {
   const { showError, showSuccess } = useToast();
 
   useEffect(() => {
-    void fetch('/api/users/me/notification-preferences')
+    const controller = new AbortController();
+    const { signal } = controller;
+    void fetch('/api/users/me/notification-preferences', { signal })
       .then(async (response) => {
         if (!response.ok) throw new Error('Failed to load notification preferences');
-        setPreferences((await response.json()).data);
+        const { data } = await response.json();
+        if (!signal.aborted) setPreferences(current => current ?? data);
       })
-      .catch((error) => showError(error instanceof Error ? error.message : 'Failed to load notification preferences'));
+      .catch((error) => {
+        if (!signal.aborted) showError(error instanceof Error ? error.message : 'Failed to load notification preferences');
+      });
+    return () => controller.abort();
   }, [showError]);
 
   if (!preferences) return <p style={{ color: 'var(--muted-foreground)' }}>Loading notification preferences…</p>;
