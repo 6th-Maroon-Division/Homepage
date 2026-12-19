@@ -8,6 +8,9 @@ import { GET as configGet, PUT as configPut } from '@/app/api/discord/config/rou
 import { PATCH as retentionPatch } from '@/app/api/discord/retention/route';
 import { POST as heartbeat } from '@/app/api/discord/heartbeat/route';
 import { POST as queue } from '@/app/api/discord/commands/route';
+import { POST as announce } from '@/app/api/discord/announcements/[id]/route';
+import { GET as render } from '@/app/api/discord/announcements/[id]/render/route';
+import { POST as renew } from '@/app/api/discord/commands/[id]/lease/route';
 import { POST as claim } from '@/app/api/discord/commands/claim/route';
 import { POST as complete } from '@/app/api/discord/commands/[id]/complete/route';
 import { POST as caseCreate } from '@/app/api/discord/cases/route';
@@ -34,7 +37,7 @@ beforeAll(async()=>{
 afterAll(async()=>{await prisma.$disconnect();});
 test('configuration revisions and bot acknowledgement remain separate, and revoked configuration access is denied',async()=>{
   const first=await (await configGet(req('config'))).json(); expect(first.data.revision).toBe(0);
-  const settings={...defaultSettings(),guildId:guild,websiteUrl:'https://unit.example',welcomeChannelId:channel,nicknameSync:true,honeypotEnabled:true,honeypotChannelId:channel,staffLogChannelId:channel,membershipRoleIds:[role]};
+  const settings={...defaultSettings(),guildId:guild,websiteUrl:'https://unit.example',announcementsEnabled:true,announcementChannelId:channel,welcomeChannelId:channel,nicknameSync:true,honeypotEnabled:true,honeypotChannelId:channel,staffLogChannelId:channel,membershipRoleIds:[role]};
   expect((await configPut(req('config','PUT',{revision:0,settings}))).status).toBe(200);
   expect((await configPut(req('config','PUT',{revision:0,settings}))).status).toBe(409);
   expect((await heartbeat(req('heartbeat','POST',{guildId:guild,appliedRevision:1,botVersion:'test',health:'healthy',metadata:{roles:[],channels:[]}},true))).status).toBe(200);
@@ -147,4 +150,32 @@ test('member interactions enforce capacity, ownership, signup cancellation repla
   expect(await prisma.botEvent.count({where:{aggregateId:String(orbat.id),type:'orbat.signup_changed'}})).toBe(3);
   await prisma.orbat.update({where:{id:orbat.id},data:{startsAtUtc:new Date(Date.now()-90000000),endsAtUtc:new Date(Date.now()-86400000)}});
   expect((await memberAvailability(req('availability','PATCH',{status:'absent'},true),mc(orbat.id))).status).toBe(409);
+});
+
+test('automatic renders use confirmed announcement content after cancellation or failure',async()=>{
+  const orbat = await prisma.orbat.create({data:{name:'Announcement receipt'}});
+  const messageId = '990000000000000090';
+  const token = await prisma.botToken.findUniqueOrThrow({where:{token:'discord-admin-integration'}});
+  await prisma.discordAnnouncement.create({data:{orbatId:orbat.id,channelId:channel,messageId,missionText:'Confirmed',mention:role}});
+  const current = async () => (await (await render(req('render','GET',undefined,true),ctx(orbat.id))).json()).data.content.missionText;
+  for (const outcome of ['cancelled','failed','succeeded']) {
+    const input = {requestKey:'refresh-'+outcome,action:'refresh',channelId:channel,missionText:outcome,mention:'none'};
+    const queued = await announce(req('announce','POST',input),ctx(orbat.id));
+    expect(queued.status).toBe(202);
+    const id = (await queued.json()).data.id;
+    const credentials = {claimToken:'test-refresh',generation:1};
+    await prisma.discordCommand.update({where:{id},data:{...credentials,status:'running',claimedBy:token.id,leaseUntil:new Date(Date.now()+300000)}});
+    expect(await prisma.discordAnnouncement.findUniqueOrThrow({where:{orbatId:orbat.id}})).toMatchObject({missionText:'Confirmed',mention:role});
+    if (outcome==='cancelled') {
+      await prisma.userPermission.updateMany({where:{userId:admin},data:{value:0}});
+      try { expect((await renew(req('lease','POST',credentials,true),ctx(id))).status).toBe(409); }
+      finally { await prisma.userPermission.updateMany({where:{userId:admin},data:{value:1}}); }
+    } else {
+      const success = outcome==='succeeded';
+      const result = success ? {channelId:channel,messageId} : {};
+      expect((await complete(req('complete','POST',{...credentials,success,result},true),ctx(id))).status).toBe(200);
+    }
+    expect(await current()).toBe(outcome==='succeeded' ? outcome : 'Confirmed');
+  }
+  expect(await prisma.discordAnnouncement.findUniqueOrThrow({where:{orbatId:orbat.id}})).toMatchObject({mention:'none'});
 });

@@ -10,6 +10,7 @@ import { POST as snapshot } from '@/app/api/discord/bulk-roles/[id]/snapshot/rou
 import { POST as confirm } from '@/app/api/discord/bulk-roles/[id]/confirm/route';
 import { POST as targets } from '@/app/api/discord/bulk-roles/[id]/targets/route';
 import { POST as outcomes } from '@/app/api/discord/bulk-roles/[id]/outcomes/route';
+import { POST as renew } from '@/app/api/discord/commands/[id]/lease/route';
 import { POST as complete } from '@/app/api/discord/commands/[id]/complete/route';
 import type { DiscordIntegration } from '@/generated/prisma/client';
 import { json } from '@/lib/api/discord/shared';
@@ -55,6 +56,39 @@ test('bulk preview, exact review, ban filtering, member receipts and execution p
   expect((await outcomes(req({ ...credentials, page: 0, outcomes: result }, true), ctx(plan.id))).status).toBe(200);
   expect((await complete(req({ ...credentials, success: true, result: {} }, true), ctx(execution.executeCommandId))).status).toBe(200);
   expect((await prisma.discordBulkRoleAction.findUniqueOrThrow({ where: { id: plan.id } })).status).toBe('succeeded');
+});
+test('revocation blocks targets but keeps the original claim valid for issued page receipts only', async () => {
+  const plan = (await (await preview(req({requestKey:'revoked-bulk-test',action:'apply_defaults'}))).json()).data;
+  await lease(plan.previewCommandId);
+  for (const [page,memberId] of [member,removedRole,role].entries()) {
+    expect((await snapshot(req({...credentials,page,memberIds:[memberId],final:page===2},true),ctx(plan.id))).status).toBe(200);
+  }
+  const ready = await prisma.discordBulkRoleAction.findUniqueOrThrow({where:{id:plan.id}});
+  const confirmed = await confirm(req({requestKey:'revoked-execution',version:ready.version}),ctx(plan.id));
+  const commandId = (await confirmed.json()).data.executeCommandId;
+  await lease(commandId);
+  const target = (page:number) => targets(req({...credentials,page},true),ctx(plan.id));
+  const report = (page:number, memberId:string, overrides = {}) => outcomes(req({
+    ...credentials,page,outcomes:[{memberId,status:'applied'}],...overrides,
+  },true),ctx(plan.id));
+  for (const page of [0,1,1]) expect((await target(page)).status).toBe(200);
+  await prisma.userPermission.updateMany({where:{userId:admin},data:{value:0}});
+  try {
+    expect((await target(2)).status).toBe(403);
+    expect((await report(0,member)).status).toBe(200);
+    expect((await renew(req(credentials,true),ctx(commandId))).status).toBe(409);
+    expect((await target(1)).status).toBe(409);
+    expect((await report(2,role)).status).toBe(409);
+    expect((await report(1,removedRole,{claimToken:'different'})).status).toBe(409);
+    expect((await report(1,removedRole,{generation:2})).status).toBe(409);
+    expect((await report(1,removedRole)).status).toBe(200);
+    expect((await report(1,removedRole)).status).toBe(200);
+    expect((await report(1,removedRole,{outcomes:[{memberId:removedRole,status:'skipped'}]})).status).toBe(409);
+    expect((await complete(req({...credentials,success:true,result:{}},true),ctx(commandId))).status).toBe(409);
+    expect(await prisma.discordCommand.findUniqueOrThrow({where:{id:commandId}})).toMatchObject({status:'cancelled',issuedBulkPages:[0,1]});
+  } finally {
+    await prisma.userPermission.updateMany({where:{userId:admin},data:{value:1}});
+  }
 });
 test('historical menu-role provenance works with PostgreSQL JSON containment and current protection wins', async () => {
   await prisma.discordConfigurationRevision.create({ data: { revision: 40000, settings: json({ ...settings, defaultRoleIds: [], menus: [{ id: 'old-games', title: 'Games', channelId: guild, entries: [{ roleId: removedRole, emoji: '🎲', label: 'Removed entry' }] }] }) } });

@@ -1,0 +1,2 @@
+ALTER TABLE "DiscordCommand"
+ADD COLUMN "issuedBulkPages" INTEGER[] DEFAULT ARRAY[]::INTEGER[];

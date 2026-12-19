@@ -267,6 +267,10 @@ must use the returned empty `allowedMentions`, preserving text without repeating
 pings. Fetch the live image immediately before editing: the URL is a cache-busted
 live render, not an immutable artifact.
 
+Explicit edits keep proposed text and mentions in the command payload. The
+renderer uses the last confirmed content until the worker reports success.
+Cancellation and failure leave the confirmed announcement unchanged.
+
 After a remote edit, POST `{channelId,messageId,contentRevision,outcome:'updated'}`
 to that render endpoint. Stale content returns 409 and clears the delivered
 revision to force reconciliation; wrong targets conflict without changing state.
@@ -327,11 +331,18 @@ Before each page, the bot POSTs `/targets` with `claimToken`, `generation`, and
 excludes every honeypot ban case, regardless of status, and already reported work. Recheck actual Discord state, privileged role permissions, and hierarchy before
 each mutation; the reported inventory does not contain role permission bits. POST `/outcomes` with exactly one `{memberId,status,errorCode?}`
 for every reviewed member; status is `applied`, `skipped`, or `failed` (only failures
-carry `errorCode`). Successful command completion requires every page reported
+carry `errorCode`). The original bot credential, claim token and generation can
+still record immutable outcomes for pages already issued if the requester loses
+access or the lease is cancelled. This does not allow fetching more targets,
+reopening the command or reporting an unissued page. A replacement claim starts
+with an empty page list. Successful command completion requires every page reported
 without failures. Retries require a fresh reviewed preview, never generic command
 retry. A preview neither modifies roles nor silently expands its reviewed scope.
 
 ## Additional deployment migrations
+
+Apply `20261219190000_bulk_receipt_pages` before starting the updated website.
+Finish active bulk operations first because older claims have no page history.
 
 Apply the October additions through normal `prisma migrate deploy` before using
 these APIs: `20261004000000_discord_operations`,

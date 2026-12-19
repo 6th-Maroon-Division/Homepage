@@ -6637,7 +6637,7 @@
           "Discord integration"
         ],
         "summary": "Record outcomes for the reviewed member page",
-        "description": "Bot-only live execution claim. Exactly one outcome per original preview member, including skipped banned members. failed requires bounded errorCode; other statuses forbid it. Immutable exact replay; report every page before completing execution. Exact receipt replay remains valid after execution completion when the claim token/generation still match.",
+        "description": "Only the bot credential, token and generation issued this page may submit outcomes. Receipt submission remains available after requester revocation, lease expiry or cancellation until the claim is superseded. It cannot authorize new targets or reopen a cancelled command. Report exactly one outcome per original preview member, including skipped bans. Only failed outcomes require and allow errorCode. Identical receipts are idempotent and conflicting receipts return 409.",
         "security": [
           {
             "apiKey": []

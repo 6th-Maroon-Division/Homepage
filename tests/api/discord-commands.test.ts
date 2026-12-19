@@ -107,12 +107,12 @@ describe('worker claims and completion', () => {
     expect(mocks.db.discordCommand.update).not.toHaveBeenCalled();
   });
   it('requires matching channel confirmation before attaching an announcement message', async () => {
-    mocks.db.discordCommand.findUnique.mockResolvedValue({ ...row, kind: 'announcement.publish', payload: { orbatId: 1, channelId }, status: 'running', claimedBy: 9, claimToken: 'claim-one', leaseUntil: new Date(Date.now() + 60000) });
+    mocks.db.discordCommand.findUnique.mockResolvedValue({ ...row, kind: 'announcement.publish', payload: { orbatId: 1, channelId, missionText: 'Published', mention: 'none' }, status: 'running', claimedBy: 9, claimToken: 'claim-one', leaseUntil: new Date(Date.now() + 60000) });
     const ack = (result: object) => complete(req('POST', { claimToken: 'claim-one', generation: 1, success: true, result }, true), ctx());
     expect((await ack({ messageId })).status).toBe(422);
     expect(mocks.db.discordAnnouncement.update).not.toHaveBeenCalled();
     expect((await ack({ messageId, channelId })).status).toBe(200);
-    expect(mocks.db.discordAnnouncement.update).toHaveBeenCalledWith({ where: { orbatId: 1 }, data: { messageId, missingAt: null, renderedRevision: null, lastRenderedAt: null } });
+    expect(mocks.db.discordAnnouncement.update).toHaveBeenCalledWith({ where: { orbatId: 1 }, data: { messageId, missionText: 'Published', mention: 'none', missingAt: null, renderedRevision: null, lastRenderedAt: null } });
   });
 });
 
@@ -164,6 +164,7 @@ describe('ORBAT announcements', () => {
     expect((await announce(req('POST', input), ctx())).status).toBe(409);
     expect((await announce(req('POST', { ...input, action: 'refresh', channelId: messageId }), ctx())).status).toBe(409);
     expect((await announce(req('POST', { ...input, action: 'refresh' }), ctx())).status).toBe(202);
+    expect(mocks.db.discordAnnouncement.upsert).not.toHaveBeenCalled();
     expect(mocks.db.discordCommand.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'announcement.refresh' }) });
   });
 });

@@ -23,7 +23,7 @@ const req = (body?: unknown, bot = false, query = '') => new Request(`http://loc
 const context = { params: Promise.resolve({ id: '1' }) };
 const grants = (...keys: string[]) => ({ userPermissions: keys.map(key => ({ permission: { key }, value: 1 })) });
 const settings = () => ({ ...defaultSettings(), guildId: guild, defaultRoleIds: [role] });
-const command = (kind = 'bulk.preview') => ({ id: kind === 'bulk.preview' ? 10 : 11, kind, payload: { bulkRequestKey: 'bulk-request-one' }, requestedBy: 4, permission: 'discord:configure', status: 'running', claimToken: 'claim', claimedBy: 9, generation: 1, leaseUntil: new Date(Date.now() + 300000), createdAt: new Date(), updatedAt: new Date(), result: null, errorCode: null });
+const command = (kind = 'bulk.preview') => ({ issuedBulkPages: [0], id: kind === 'bulk.preview' ? 10 : 11, kind, payload: { bulkRequestKey: 'bulk-request-one' }, requestedBy: 4, permission: 'discord:configure', status: 'running', claimToken: 'claim', claimedBy: 9, generation: 1, leaseUntil: new Date(Date.now() + 300000), createdAt: new Date(), updatedAt: new Date(), result: null, errorCode: null });
 const plan = () => ({ id: 1, requestKey: 'bulk-request-one', guildId: guild, configRevision: 4, action: 'apply_defaults', roleIds: [role], requestedBy: 4, status: 'preview_pending', version: 1, nextPage: 0, memberCount: 0, previewCommandId: 10, executeCommandId: null as number | null, expiresAt: new Date(Date.now() + 900000), createdAt: new Date(), updatedAt: new Date() });
 const page = () => ({ id: 2, actionId: 1, page: 0, memberIds: [member, other], final: true, outcomes: null });
 const credentials = { claimToken: 'claim', generation: 1 };

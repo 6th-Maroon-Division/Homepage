@@ -121,7 +121,11 @@ export async function commandInvalidReason(tx:Prisma.TransactionClient,row:Disco
   return null;
 }
 async function cancelCommand(tx:Prisma.TransactionClient,row:DiscordCommand,errorCode:string) {
-  await tx.discordCommand.update({where:{id:row.id},data:{status:'cancelled',errorCode,claimToken:null,leaseUntil:null}});
+  // A cancelled execution can still submit receipts for pages it already received.
+  // All mutation and target routes require a live running lease.
+  const bulk = row.kind === 'bulk.execute';
+  await tx.discordCommand.update({where:{id:row.id},data:{status:'cancelled',errorCode,claimToken:bulk ? row.claimToken : null,leaseUntil:null}});
+  if (bulk) await tx.discordBulkRoleAction.updateMany({where:{executeCommandId:row.id,status:'queued'},data:{status:'cancelled'}});
 }
 export function claim(request:Request) {
   return discordApi(request,undefined,async(p)=>{
@@ -132,7 +136,7 @@ export function claim(request:Request) {
       if(!row) return null;
       const errorCode=await commandInvalidReason(tx,row);
       if(errorCode) {await cancelCommand(tx,row,errorCode);return null;}
-      return tx.discordCommand.update({where:{id:row.id},data:{status:'running',claimToken:randomUUID(),claimedBy:p.tokenId,leaseUntil:new Date(now.getTime()+300000)}});
+      return tx.discordCommand.update({where:{id:row.id},data:{status:'running',issuedBulkPages:[],claimToken:randomUUID(),claimedBy:p.tokenId,leaseUntil:new Date(now.getTime()+300000)}});
     });return apiSuccess(command?commandDto(command,true):null);
   });
 }
@@ -149,12 +153,12 @@ export function complete(request:Request,value:string) {
       if(row!.status!=='running'||!row!.leaseUntil||row!.leaseUntil<new Date()) fail(409,'Claim expired; reconcile before claiming again.');
       if(row!.kind.startsWith('bulk.')) await completeBulkCommand(tx,row!,Boolean(b.success));
       if(b.success&&row!.kind.startsWith('announcement.')) {
-        const payload=row!.payload as {orbatId:number;channelId:string};const result=b.result as Record<string,string>;
+        const payload=row!.payload as {orbatId:number;channelId:string;missionText:string;mention:string};const result=b.result as Record<string,string>;
         if(!result.messageId||result.channelId!==payload.channelId) fail(422,'Announcement confirmation requires the expected channel and message IDs.');
         const announcement=await tx.discordAnnouncement.findUnique({where:{orbatId:payload.orbatId}});
         if(['announcement.refresh','announcement.reping'].includes(row!.kind)&&announcement?.messageId!==result.messageId) fail(409,'Refresh and re-ping must update the existing message.');
         if(row!.kind==='announcement.repost'&&!announcement?.missingAt) fail(409,'Only a missing announcement may be reposted.');
-        await tx.discordAnnouncement.update({where:{orbatId:payload.orbatId},data:{messageId:result.messageId,missingAt:null,renderedRevision:null,lastRenderedAt:null}});
+        await tx.discordAnnouncement.update({where:{orbatId:payload.orbatId},data:{missionText:payload.missionText,mention:payload.mention,messageId:result.messageId,missingAt:null,renderedRevision:null,lastRenderedAt:null}});
       }
       if(b.success&&row!.kind==='menu.publish') {
         const menuId=(row!.payload as {menuId:string}).menuId;

@@ -153,7 +153,7 @@ export function bulkRoleTargets(request: Request, value: string, outcomes: boole
     const result = await transaction(async tx => {
       const plan = await planById(tx, actionId);
       const receiptCommand = await tx.discordCommand.findUnique({ where: { id: plan.executeCommandId ?? 0 } });
-      if (!receiptCommand || receiptCommand.claimedBy !== principal.tokenId || receiptCommand.claimToken !== input.claimToken || receiptCommand.generation !== input.generation) fail(409, 'This execution claim was superseded.');
+      if (!receiptCommand || !receiptCommand.claimToken || receiptCommand.claimedBy !== principal.tokenId || receiptCommand.claimToken !== input.claimToken || receiptCommand.generation !== input.generation) return fail(409, 'This execution claim was superseded.');
       const page = await tx.discordBulkRolePage.findUnique({ where: { actionId_page: { actionId, page: Number(input.page) } } });
       if (!page) return fail(404, 'Snapshot page not found.');
       const members = page.memberIds as string[];
@@ -163,13 +163,17 @@ export function bulkRoleTargets(request: Request, value: string, outcomes: boole
           if (!isDeepStrictEqual(page.outcomes, input.outcomes)) fail(409, 'Page outcomes already recorded.');
           return page;
         }
-        await activeClaim(tx, plan.executeCommandId, principal.tokenId, input);
+        // This only records the immutable result of prior work. Never issue targets here.
+        if (!receiptCommand.issuedBulkPages.includes(page.page)) fail(409, 'This claim was never issued the requested page.');
         const saved = await tx.discordBulkRolePage.update({ where: { id: page.id }, data: { outcomes: json(input.outcomes) } });
         await writeApiAudit(tx, audit, { action: 'discord.bulk.outcomes', resource: 'discord_bulk_role_action', resourceId: value, outcome: 'success', after: { page: input.page } });
         return saved;
       }
       await activeClaim(tx, plan.executeCommandId, principal.tokenId, input);
       await validPlan(tx, plan);
+      if (page.outcomes === null && !receiptCommand.issuedBulkPages.includes(page.page)) {
+        await tx.discordCommand.update({ where: { id: receiptCommand.id }, data: { issuedBulkPages: { push: page.page } } });
+      }
       const bans = await tx.discordModerationCase.findMany({ where: { guildId: plan.guildId, memberId: { in: members }, action: 'ban' }, select: { memberId: true } });
       const blocked = new Set(bans.map(ban => ban.memberId));
       const recorded = page.outcomes as { memberId: string }[] | null;

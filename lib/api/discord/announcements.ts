@@ -31,7 +31,8 @@ export function announcement(request:Request,value:string,method:'GET'|'POST') {
         if(b.action!=='publish'&&!old?.messageId) fail(409,'Publish and wait for confirmation first.');
       }
       const row=await enqueue(tx,p,c,b.requestKey,`announcement.${b.action}`,{orbatId,channelId:b.channelId,mention:b.mention,missionText:b.missionText});
-      if(!duplicate) await tx.discordAnnouncement.upsert({where:{orbatId},create:{orbatId,channelId:String(b.channelId),mention:String(b.mention),missionText:String(b.missionText)},update:{mention:String(b.mention),missionText:String(b.missionText)}});
+      // Existing messages keep their confirmed content until the worker acknowledges the edit.
+      if(!duplicate && !old) await tx.discordAnnouncement.upsert({where:{orbatId},create:{orbatId,channelId:String(b.channelId),mention:String(b.mention),missionText:String(b.missionText)},update:{}});
       return row;
     });return apiSuccess(commandDto(command),{status:202});
   });
