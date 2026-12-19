@@ -138,3 +138,26 @@ test('real transactions roll back signup/note/outbox/idempotency when audit fail
   expect(await prisma.signup.count({ where: { slot: { orbatId: orbat.id } } })).toBe(0); expect(await prisma.orbatAttendanceNote.count({ where: { orbatId: orbat.id } })).toBe(0); expect(await prisma.botEvent.count({ where: { aggregate: 'orbat', aggregateId: String(orbat.id) } })).toBe(0);
   expect(await prisma.botIdempotencyReceipt.count()).toBe(receiptCountBefore);
 });
+
+
+test('availability receipts preserve newer edits and recreated notes after response loss', async () => {
+  const {orbat} = await fixture();
+  const headers = {'Idempotency-Key': 'integration-availability-edit'};
+  const input = {status: 'unsure', reason: 'Synthetic receipt fixture'};
+  const first = await notePatch(req('PATCH', input, '', headers), noteCtx(orbat.id));
+  expect(first.status).toBe(200);
+  const original = await first.json();
+  expect((await notePatch(req('PATCH', {status: 'absent'}), noteCtx(orbat.id))).status).toBe(200);
+  const count = await prisma.botEvent.count({where: {aggregateId: String(orbat.id), type: 'orbat.availability_changed'}});
+  const replay = await notePatch(req('PATCH', input, '', headers), noteCtx(orbat.id));
+  expect(replay.status).toBe(200);
+  expect(await replay.json()).toEqual(original);
+  expect(await prisma.orbatAttendanceNote.findUniqueOrThrow({where: {orbatId_userId: {orbatId: orbat.id, userId: member}}})).toMatchObject({status: 'absent'});
+  expect(await prisma.botEvent.count({where: {aggregateId: String(orbat.id), type: 'orbat.availability_changed'}})).toBe(count);
+  expect((await notePatch(req('PATCH', {status: 'absent'}, '', headers), noteCtx(orbat.id))).status).toBe(409);
+  const deletionHeaders = {'Idempotency-Key': 'integration-availability-delete'};
+  expect((await noteDelete(req('DELETE', undefined, '', deletionHeaders), noteCtx(orbat.id))).status).toBe(200);
+  expect((await notePatch(req('PATCH', {status: 'unsure'}), noteCtx(orbat.id))).status).toBe(200);
+  expect((await noteDelete(req('DELETE', undefined, '', deletionHeaders), noteCtx(orbat.id))).status).toBe(200);
+  expect(await prisma.orbatAttendanceNote.findUniqueOrThrow({where: {orbatId_userId: {orbatId: orbat.id, userId: member}}})).toMatchObject({status: 'unsure'});
+});

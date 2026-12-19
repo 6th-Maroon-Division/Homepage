@@ -888,7 +888,7 @@
         "tags": [
           "Signups"
         ],
-        "description": "Self or live orbat:edit hierarchy. GET returns null when absent and audits other-user reads. PATCH upserts the full note with status required; omitted reason/minute values reset to null. late_unsure requires at least one nonnegative minute estimate. Other statuses clear minute values. Reason trims and is limited to 500 characters. DELETE missing note returns404. Staff may modify past operations; other callers respect cutoff. Mutation audit redacts reasons and commits with outbox. Unknown/repeated query parameters are rejected. All timestamps are UTC ISO strings. Active database bots use superadmin permissions; invalid explicit authorization never falls back to a session.",
+        "description": "Self or live orbat:edit hierarchy. PATCH replaces the full note; omitted reason/minute values reset to null. late_unsure requires a nonnegative minute estimate; other statuses clear estimates. Reason trims to at most 500 characters. Staff may modify past operations; other callers respect cutoff. Optional Idempotency-Key (1–200 nonblank characters) saves an actor-scoped receipt atomically with mutation, audit and outbox for 24 hours. An identical replay rechecks current target access and returns the original response without changing newer notes or emitting another event, including DELETE after note recreation. Reusing the key for another operation, target or payload returns 409. Missing notes on a first DELETE return 404. After receipt expiry reconcile current state before retrying uncertain requests. GET is unaffected; timestamps are UTC ISO strings.",
         "security": [
           {
             "sessionCookie": []
@@ -901,6 +901,17 @@
           }
         ],
         "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "description": "Optional actor-scoped receipt key. Replay identical mutations within 24 hours; do not retry an uncertain request beyond that window without reconciliation.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
           {
             "name": "id",
             "in": "path",
@@ -999,7 +1010,7 @@
         "tags": [
           "Signups"
         ],
-        "description": "Self or live orbat:edit hierarchy. GET returns null when absent and audits other-user reads. PATCH upserts the full note with status required; omitted reason/minute values reset to null. late_unsure requires at least one nonnegative minute estimate. Other statuses clear minute values. Reason trims and is limited to 500 characters. DELETE missing note returns404. Staff may modify past operations; other callers respect cutoff. Mutation audit redacts reasons and commits with outbox. Unknown/repeated query parameters are rejected. All timestamps are UTC ISO strings. Active database bots use superadmin permissions; invalid explicit authorization never falls back to a session.",
+        "description": "Self or live orbat:edit hierarchy. PATCH replaces the full note; omitted reason/minute values reset to null. late_unsure requires a nonnegative minute estimate; other statuses clear estimates. Reason trims to at most 500 characters. Staff may modify past operations; other callers respect cutoff. Optional Idempotency-Key (1–200 nonblank characters) saves an actor-scoped receipt atomically with mutation, audit and outbox for 24 hours. An identical replay rechecks current target access and returns the original response without changing newer notes or emitting another event, including DELETE after note recreation. Reusing the key for another operation, target or payload returns 409. Missing notes on a first DELETE return 404. After receipt expiry reconcile current state before retrying uncertain requests. GET is unaffected; timestamps are UTC ISO strings.",
         "security": [
           {
             "sessionCookie": []
@@ -1012,6 +1023,17 @@
           }
         ],
         "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "description": "Optional actor-scoped receipt key. Replay identical mutations within 24 hours; do not retry an uncertain request beyond that window without reconciliation.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
           {
             "name": "id",
             "in": "path",

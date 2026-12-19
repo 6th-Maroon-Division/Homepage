@@ -135,3 +135,8 @@ test('unexpected Prisma errors propagate to shared server error envelope', async
     expect((await response.json()).error.code).toBe('internal_error');
   } finally { log.mockRestore(); }
 });
+
+test('an administrator cannot delegate a permission they do not hold',async () => {
+  mocks.db.user.findUnique.mockResolvedValue({id:5,userPermissions:[{permission:{key:'user:manage_permissions'},value:10}]});
+  expect((await PATCH(req('PATCH'),ctx())).status).toBe(403);
+});

@@ -32,6 +32,18 @@ for(const file of walk(resolve(root,'app/api')).filter(file=>file.endsWith('/rou
   for(const method of methods)if(!evidence?.has(method)&&!evidence?.has('*'))errors.push(`No direct test import for ${method} ${path}`);
 }
 const spec=YAML.parse(readFileSync(resolve(root,'openapi.yaml'),'utf8'));
+// Bulk action details inline the status enum because their pagination differs.
+const discordBatch = JSON.parse(readFileSync(resolve(root, 'docs/api/batches/discord-admin.openapi.json'), 'utf8'));
+const bulkStatuses = ['preview_pending', 'ready', 'queued', 'succeeded', 'failed', 'cancelled'];
+for (const [name, contract] of [['OpenAPI', spec], ['Discord batch', discordBatch]]) {
+  const action = contract.components.schemas.DiscordBulkRoleAction;
+  const detail = contract.paths['/discord/bulk-roles/{id}'].get.responses['200'].content['application/json'].schema.properties.data;
+  for (const [label, schema] of [['action', action], ['detail', detail]]) {
+    for (const status of bulkStatuses) {
+      if (!schema.properties.status.enum.includes(status)) errors.push(`${name} bulk ${label} omits status ${status}`);
+    }
+  }
+}
 for(const [path,methods] of routes)for(const method of methods){
  const operation=spec.paths?.[path]?.[method.toLowerCase()];
  if(!operation)errors.push(`Missing contract: ${method} ${path}`);

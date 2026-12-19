@@ -26,7 +26,7 @@ function page(params: URLSearchParams) { const parsed = parseCursorPagination(pa
 export function signupRoute(request: Request, permission: PermissionKey | undefined, callback: (principal: ApiPrincipal, context: ApiAuditContext) => Promise<Response>) {
   return handleApiRequest(request, permission, async (principal, context) => { try { return await callback(principal, context); } catch (error) { return catchFailure(error); } });
 }
-function catchFailure(error: unknown): Response {
+export function catchFailure(error: unknown): Response {
   if (error instanceof Failure) return error.response;
   if (error && typeof error === 'object' && 'code' in error) {
     if (error.code === 'P2025') return apiError(404, 'not_found', 'Resource no longer exists.');
@@ -68,7 +68,7 @@ async function access(db: DB, userId: number, slot: Slot) {
 }
 function signupDto(row: { id: number; slotId: number; userId: number; createdAt: Date }, orbatId: number) { return { id: row.id, slotId: row.slotId, userId: row.userId, orbatId, createdAt: row.createdAt.toISOString() }; }
 function notify(principal: ApiPrincipal, audit: ApiAuditContext, orbatId: number, type: 'signup.created' | 'signup.moved' | 'signup.deleted', payload: Record<string, unknown>) { try { publishOrbatEvent({ type, orbatId, actorUserId: principal.kind === 'user' ? principal.userId : null, payload }); } catch { console.error('Signup notification failed', { correlationId: audit.correlationId, timestamp: new Date().toISOString() }); } }
-export async function mutateSignup(request: Request, principal: ApiPrincipal, audit: ApiAuditContext, method: 'POST' | 'PATCH' | 'DELETE', id?: number) {
+export async function mutateSignup(request: Request, principal: ApiPrincipal, audit: ApiAuditContext, method: 'POST' | 'PATCH' | 'DELETE', id?: number, memberOrbatId?: number, checkInteraction?: (tx: DB) => Promise<void>) {
   query(request, []);
   const body = method === 'DELETE' ? {} : object(await readJsonBody(request), method === 'POST' ? ['slotId', 'userId', 'qualificationTrainingId'] : ['slotId', 'overrideRequirements', 'qualificationTrainingId']);
   if (method !== 'DELETE' && !numeric(body.slotId)) fail(422, 'validation_failed', 'slotId must be a numeric positive 32-bit ID.');
@@ -76,17 +76,23 @@ export async function mutateSignup(request: Request, principal: ApiPrincipal, au
   if (body.overrideRequirements !== undefined && typeof body.overrideRequirements !== 'boolean') fail(422, 'validation_failed', 'overrideRequirements must be boolean.');
   if (body.qualificationTrainingId !== undefined && !numeric(body.qualificationTrainingId)) fail(422, 'validation_failed', 'qualificationTrainingId must be a numeric ID.');
   if (body.qualificationTrainingId !== undefined && body.overrideRequirements === true) fail(422, 'validation_failed', 'Qualification assignment cannot override requirements.');
-  if (method === 'PATCH' && body.qualificationTrainingId === undefined && !hasApiPermission(principal.permissions, 'orbat:edit')) fail(403, 'forbidden', 'Moving signups requires orbat:edit.');
+  if (method === 'PATCH' && memberOrbatId === undefined && body.qualificationTrainingId === undefined && !hasApiPermission(principal.permissions, 'orbat:edit')) fail(403, 'forbidden', 'Moving signups requires orbat:edit.');
   const key = request.headers.get('idempotency-key');
   if (key !== null && (!key.trim() || key.length > 200)) fail(400, 'invalid_request', 'Idempotency-Key must contain 1–200 characters.');
   const receiptKey = key === null ? null : createHash('sha256').update(`${principal.kind}:${principal.kind === 'user' ? principal.userId : principal.tokenId}:${key}`).digest('hex');
   const hash = createHash('sha256').update(JSON.stringify({ method, id, slotId: body.slotId, userId: body.userId ?? 'me', overrideRequirements: body.overrideRequirements ?? false, qualificationTrainingId: body.qualificationTrainingId ?? null })).digest('hex');
   const result = await prisma.$transaction(async tx => {
+    await checkInteraction?.(tx);
     if (receiptKey) {
       const receipt = await tx.botIdempotencyReceipt.findUnique({ where: { idempotencyKey: receiptKey } });
       if (receipt && receipt.expiresAt > new Date()) {
         if (receipt.requestHash !== hash || receipt.operation !== `canonical.signup.${method}`) fail(409, 'idempotency_conflict', 'Idempotency key was used for a different request.');
-        const saved = receipt.responseBody as { data: Prisma.JsonValue; meta: { warnings: string[] }; targetUserId: number };
+        const saved = receipt.responseBody as { data: Prisma.JsonValue; meta: { warnings: string[] }; targetUserId: number; orbatId?: number };
+        if (memberOrbatId !== undefined) {
+          // Existing create/move receipts have the operation in the response DTO.
+          const savedOrbatId = (saved.data as { orbatId: number } | null)?.orbatId ?? saved.orbatId;
+          if (savedOrbatId !== memberOrbatId) fail(409, 'idempotency_conflict', 'This receipt does not match the requested operation.');
+        }
         if (body.qualificationTrainingId !== undefined) await qualificationTarget(principal, saved.targetUserId, body.qualificationTrainingId as number, body.slotId as number, tx); else await target(principal, saved.targetUserId, tx);
         return { data: saved.data, meta: saved.meta, status: receipt.responseStatus, replay: true, orbatId: 0, payload: {} };
       }
@@ -94,9 +100,15 @@ export async function mutateSignup(request: Request, principal: ApiPrincipal, au
     }
     const old = method === 'POST' ? null : await tx.signup.findUnique({ where: { id }, include: { slot: { select: { orbatId: true } }, attendance: { select: { id: true, sessions: { select: { id: true } }, logs: { select: { id: true } } } } } });
     if (method !== 'POST' && !old) fail(404, 'not_found', 'Signup not found.');
+    if (memberOrbatId !== undefined && old && (old.slot.orbatId !== memberOrbatId || principal.kind !== 'user' || old.userId !== principal.userId)) {
+      fail(403, 'forbidden', 'This signup does not belong to the invoking member and operation.');
+    }
     const userId = body.qualificationTrainingId !== undefined ? await qualificationTarget(principal, old?.userId ?? body.userId, body.qualificationTrainingId as number, body.slotId as number, tx) : await target(principal, old?.userId ?? body.userId, tx);
     const slotId = method === 'DELETE' ? old!.slotId : body.slotId as number;
     const slot = await tx.slot.findUnique({ where: { id: slotId }, include: slotInclude });
+    if (memberOrbatId !== undefined && slot?.orbatId !== memberOrbatId) {
+      fail(422, 'validation_failed', 'The selected slot does not belong to this operation.');
+    }
     if (!slot) fail(404, 'not_found', 'Slot not found.');
     if (old && old.slot.orbatId !== slot.orbatId) fail(409, 'conflict', 'Signups cannot move between operations.');
     const warnings: string[] = [];
@@ -126,7 +138,7 @@ export async function mutateSignup(request: Request, principal: ApiPrincipal, au
     await appendBotEvent({ type: 'orbat.signup_changed', aggregate: 'orbat', aggregateId: slot.orbatId, payload }, tx);
     await writeApiAudit(tx, audit, { action: method === 'POST' ? 'signup.created' : method === 'PATCH' ? 'signup.moved' : 'signup.deleted', resource: 'signup', resourceId: String(signupId), targetUserIds: [userId], outcome: 'success', before: old ? { id: old.id, slotId: old.slotId, attendanceId: old.attendance?.id ?? null, attendanceSessionIds: old.attendance?.sessions.map(session => session.id) ?? [], attendanceLogIds: old.attendance?.logs.map(log => log.id) ?? [] } : {}, after: row ? { id: row.id, slotId: row.slotId, overrideRequirements: body.overrideRequirements === true, qualificationTrainingId: (body.qualificationTrainingId as number | undefined) ?? null } : { deleted: true } });
     const data = row ? signupDto(row, slot.orbatId) : null; const meta = { warnings }; const status = method === 'POST' ? 201 : 200;
-    if (receiptKey) await tx.botIdempotencyReceipt.create({ data: { idempotencyKey: receiptKey, operation: `canonical.signup.${method}`, requestHash: hash, responseStatus: status, responseBody: { data, meta, targetUserId: userId }, expiresAt: new Date(Date.now() + 86400000) } });
+    if (receiptKey) await tx.botIdempotencyReceipt.create({ data: { idempotencyKey: receiptKey, operation: `canonical.signup.${method}`, requestHash: hash, responseStatus: status, responseBody: { data, meta, targetUserId: userId, orbatId: slot.orbatId }, expiresAt: new Date(Date.now() + 86400000) } });
     return { data, meta, status, replay: false, orbatId: slot.orbatId, payload };
   }, { isolationLevel: 'Serializable' });
   if (!result.replay) {
@@ -178,7 +190,7 @@ export async function slotPage(request: Request, orbatId: number, principal?: Ap
   if (principal && audit && userId !== undefined && (principal.kind === 'bot' || principal.userId !== userId)) await writeApiAudit(prisma, audit, { action: 'user_data.read', resource: 'orbat_eligibility', resourceId: String(orbatId), targetUserIds: [userId], outcome: 'success' });
   return apiSuccess(data, { meta: { limit: pagination.limit, nextCursor: rows.length > pagination.limit ? String(rows[pagination.limit - 1].id) : null } });
 }
-export async function availability(request: Request, principal: ApiPrincipal, audit: ApiAuditContext, orbatId: number, targetId: string, method: 'GET' | 'PATCH' | 'DELETE') {
+export async function availability(request: Request, principal: ApiPrincipal, audit: ApiAuditContext, orbatId: number, targetId: string, method: 'GET' | 'PATCH' | 'DELETE', checkInteraction?: (tx: DB) => Promise<void>) {
   query(request, []);
   const body = method === 'PATCH' ? object(await readJsonBody(request), ['status', 'reason', 'lateMinutes', 'leaveEarlyMinutes']) : {};
   if (method === 'PATCH') {
@@ -187,8 +199,22 @@ export async function availability(request: Request, principal: ApiPrincipal, au
     for (const key of ['lateMinutes', 'leaveEarlyMinutes']) if (body[key] !== undefined && body[key] !== null && (typeof body[key] !== 'number' || !Number.isInteger(body[key]) || (body[key] as number) < 0 || (body[key] as number) > 2147483647)) fail(422, 'validation_failed', 'Minute estimates must be nonnegative numeric integers.');
     if (body.status === 'late_unsure' && body.lateMinutes == null && body.leaveEarlyMinutes == null) fail(422, 'validation_failed', 'Provide a late or early minute estimate.');
   }
+  const key = method === 'GET' ? null : request.headers.get('idempotency-key');
+  if (key !== null && (!key.trim() || key.length > 200)) fail(400, 'invalid_request', 'Idempotency-Key must contain 1–200 characters.');
+  const receiptKey = key === null ? null : createHash('sha256').update(`${principal.kind}:${principal.kind === 'user' ? principal.userId : principal.tokenId}:${key}`).digest('hex');
   const result = await prisma.$transaction(async tx => {
+    await checkInteraction?.(tx);
     const userId = await target(principal, targetId, tx);
+    const hash = createHash('sha256').update(JSON.stringify({ method, orbatId, userId, status: body.status ?? null, reason: body.reason ?? null, lateMinutes: body.lateMinutes ?? null, leaveEarlyMinutes: body.leaveEarlyMinutes ?? null })).digest('hex');
+    if (receiptKey) {
+      const receipt = await tx.botIdempotencyReceipt.findUnique({ where: { idempotencyKey: receiptKey } });
+      if (receipt && receipt.expiresAt > new Date()) {
+        if (receipt.requestHash !== hash || receipt.operation !== `canonical.availability.${method}`) fail(409, 'idempotency_conflict', 'Idempotency key was used for a different request.');
+        const saved = receipt.responseBody as { data: Prisma.JsonValue };
+        return { data: saved.data, userId, replay: true };
+      }
+      if (receipt) await tx.botIdempotencyReceipt.delete({ where: { idempotencyKey: receiptKey } });
+    }
     const orbat = await tx.orbat.findUnique({ where: { id: orbatId }, select: { id: true, startsAtUtc: true, endsAtUtc: true, eventDate: true, startTime: true, endTime: true } });
     if (!orbat) fail(404, 'not_found', 'Operation not found.');
     const existing = await tx.orbatAttendanceNote.findUnique({ where: { orbatId_userId: { orbatId, userId } } });
@@ -204,8 +230,10 @@ export async function availability(request: Request, principal: ApiPrincipal, au
     if (method === 'DELETE') await tx.orbatAttendanceNote.delete({ where: { id: existing!.id } });
     await appendBotEvent({ type: 'orbat.availability_changed', aggregate: 'orbat', aggregateId: orbatId, payload: { orbatId, userId, status: saved?.status ?? null } }, tx);
     await writeApiAudit(tx, audit, { action: method === 'DELETE' ? 'orbat_availability.deleted' : 'orbat_availability.updated', resource: 'orbat_availability', resourceId: String(orbatId), targetUserIds: [userId], outcome: 'success', before: existing ? { id: existing.id, status: existing.status, reason: existing.reason, lateMinutes: existing.lateMinutes, leaveEarlyMinutes: existing.leaveEarlyMinutes } : {}, after: saved ? { id: saved.id, status: saved.status, reason: saved.reason, lateMinutes: saved.lateMinutes, leaveEarlyMinutes: saved.leaveEarlyMinutes } : { deleted: true } });
-    return { data: saved ? { ...saved, createdAt: saved.createdAt.toISOString(), updatedAt: saved.updatedAt.toISOString() } : null, userId };
+    const data = saved ? { ...saved, createdAt: saved.createdAt.toISOString(), updatedAt: saved.updatedAt.toISOString() } : null;
+    if (receiptKey) await tx.botIdempotencyReceipt.create({ data: { idempotencyKey: receiptKey, operation: `canonical.availability.${method}`, requestHash: hash, responseStatus: 200, responseBody: { data }, expiresAt: new Date(Date.now() + 86400000) } });
+    return { data, userId, replay: false };
   }, { isolationLevel: 'Serializable' });
-  if (method !== 'GET') { try { publishOrbatEvent({ type: 'orbat.updated', orbatId, actorUserId: principal.kind === 'user' ? principal.userId : null }); } catch { console.error('Availability notification failed', { correlationId: audit.correlationId, timestamp: new Date().toISOString() }); } }
+  if (method !== 'GET' && !('replay' in result && result.replay)) { try { publishOrbatEvent({ type: 'orbat.updated', orbatId, actorUserId: principal.kind === 'user' ? principal.userId : null }); } catch { console.error('Availability notification failed', { correlationId: audit.correlationId, timestamp: new Date().toISOString() }); } }
   return apiSuccess(result.data);
 }

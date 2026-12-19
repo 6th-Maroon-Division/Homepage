@@ -60,8 +60,11 @@ test('session management persists schedule edits, attendee attendance and cancel
   await card.getByLabel('Special instructions', { exact: true }).fill('Bring navigation equipment');
   await card.getByRole('button', { name: 'Save changes', exact: true }).click();
   await expect.poll(async () => (await db.trainingSession.findUniqueOrThrow({ where: { id: session.id } })).durationMinutes).toBe(90);
+  // The refreshed session remounts the editor, clearing any earlier selection.
+  await expect(card).toContainText('90 min');
   await card.getByLabel('User to add to training session').selectOption(`user:${seed.memberId}`);
   await card.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(card).toContainText('1 attendee');
   await expect(card.getByLabel('Attendance status for Browser Member')).toBeVisible();
   await card.getByLabel('Attendance status for Browser Member').selectOption('attended');
   await card.getByPlaceholder('Attendance notes').fill('Present for instruction');

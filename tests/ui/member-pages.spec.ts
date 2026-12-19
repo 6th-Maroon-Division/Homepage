@@ -36,16 +36,18 @@ test('profile tabs load attendance, rank history and notification preferences', 
   await expect(page.getByText('No rank history yet', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Notifications', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Notification preferences', exact: true })).toBeVisible();
-  const preference = page.getByRole('checkbox').first();
+  const preference = page.getByRole('checkbox', { name: 'Discord direct messages', exact: true });
   await expect(preference).toBeVisible();
   const original = await preference.isChecked();
   await preference.setChecked(!original);
   const saved = page.waitForResponse(response => response.url().includes('/api/users/me/notification-preferences') && response.request().method() === 'PATCH');
   await page.getByRole('button', { name: 'Save preferences', exact: true }).click();
-  expect((await saved).ok()).toBeTruthy();
+  const response = await saved;
+  expect(response.request().postDataJSON().dmEnabled).toBe(!original);
+  expect(response.ok()).toBeTruthy();
   await page.reload();
   await page.getByRole('button', { name: 'Notifications', exact: true }).click();
-  await expect(page.getByRole('checkbox').first()).toBeChecked({ checked: !original });
+  await expect(preference).toBeChecked({ checked: !original });
 });
 
 test('profile saves leave dates as UTC through the browser', async ({ page, login, seed, db }) => {
