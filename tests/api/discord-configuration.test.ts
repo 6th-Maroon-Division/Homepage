@@ -50,6 +50,7 @@ describe('Discord configuration validation and honeypot classification', () => {
     ['negative retry', { retryDelays: '5,15,60,300,-1' }],
     ['stale before poll', { freshnessSeconds: 60, pollSeconds: 120 }],
     ['duplicate role IDs', { defaultRoleIds: [roleId, roleId] }],
+    ['recruiter/default collision', { defaultRoleIds: [roleId], recruiterRoleId: roleId }],
     ['membership/default collision', { defaultRoleIds: [roleId], membershipRoleIds: [roleId] }],
     ['enabled welcome without channel', { welcomeEnabled: true }],
     ['honeypot without membership roles', { honeypotEnabled: true, honeypotChannelId: roleId, staffLogChannelId: otherRoleId }],

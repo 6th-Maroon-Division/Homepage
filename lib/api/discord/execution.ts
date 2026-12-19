@@ -49,9 +49,12 @@ export function execution(request: Request, value: string) {
       if(current?.phase==='reserved'||mc.releaseRequestedAt||mc.releasedAt||mc.status!=='pending'&&!(reviewed&&mc.status==='failed')||mc.executionVersion!==b.version)return fail(409,'Punishment is fenced or already executing.');
       const {row,settings}=await integration(tx);
       if(row?.revision!==b.configRevision||settings.guildId!==mc.guildId||!settings.honeypotEnabled||classifyMember(settings,mc.memberId,b.roleIds as string[])!==mc.action)return fail(409,'Current moderation policy no longer authorizes this punishment.');
-      // A late intake may represent a trigger that predates a member-wide release.
+      // Block all dispatch during a member-wide clear, then only stale triggers.
       if (mc.action === 'timeout' && await tx.discordModerationCase.findFirst({
-        where: { ...memberTimeouts(mc), releaseRequestedAt: { gte: mc.occurredAt } },
+        where: { ...memberTimeouts(mc), OR: [
+          { releaseRequestedAt: { not: null }, releasedAt: null },
+          { releaseRequestedAt: { gte: mc.occurredAt } },
+        ] },
         select: { id: true },
       })) return fail(409, 'A release supersedes this timeout trigger.');
       // Keep old keys and their original credentials inside the private execution JSON.

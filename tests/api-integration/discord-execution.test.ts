@@ -41,10 +41,10 @@ test('a queued release fences new execution and cannot pass an unresolved reserv
  const view=await detail(new Request('http://localhost/api/discord/cases/'+mc.id,{headers:{authorization:'Bearer execution-integration'}}),ctx(mc.id));expect(JSON.stringify(await view.json())).not.toContain(token);
 });
 test('release-first ordering prevents dispatch even with an otherwise valid original version',async()=>{
- const mc=await fixture();await runningRelease(mc.id);expect((await execute(req(reserve),ctx(mc.id))).status).toBe(409);expect((await prisma.discordModerationCase.findUniqueOrThrow({where:{id:mc.id}})).execution).toBeNull();
+ const mc=await fixture('970000000000000015');await runningRelease(mc.id);expect((await execute(req(reserve),ctx(mc.id))).status).toBe(409);expect((await prisma.discordModerationCase.findUniqueOrThrow({where:{id:mc.id}})).execution).toBeNull();
 });
 test('reviewed retry does not create autonomous pending work and requires its current claim',async()=>{
- const mc=await fixture();await prisma.discordModerationCase.update({where:{id:mc.id},data:{status:'failed'}});
+ const mc=await fixture('970000000000000016');await prisma.discordModerationCase.update({where:{id:mc.id},data:{status:'failed'}});
  const response=await retry(req({requestKey:'reviewed-'+mc.id,action:'punishment',version:1},false),ctx(mc.id));expect(response.status).toBe(202);const command=(await response.json()).data;
  expect((await prisma.discordModerationCase.findUniqueOrThrow({where:{id:mc.id}})).status).toBe('failed');
  expect((await execute(req({...reserve,version:2}),ctx(mc.id))).status).toBe(409);
@@ -88,7 +88,10 @@ test('release fences sibling timeouts and waits for every unresolved member rese
   expect((await finish()).status).toBe(409);
   expect((await execute(req({action:'settle',token}),ctx(older.id))).status).toBe(200);
   expect((await prepare()).status).toBe(200);
+  const newer = await fixture(subject, new Date(Date.now() + 1000));
+  expect((await execute(req(reserve),ctx(newer.id))).status).toBe(409);
   expect((await finish()).status).toBe(200);
+  expect((await execute(req(reserve),ctx(newer.id))).status).toBe(200);
   expect(await prisma.discordModerationCase.count({where:{memberId:subject,status:'released'}})).toBe(3);
   const delayed = await fixture(subject,older.occurredAt);
   expect((await execute(req(reserve),ctx(delayed.id))).status).toBe(409);

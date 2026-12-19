@@ -26,8 +26,9 @@ export function memberName(request:Request,discordId:string) {
     botOnly(p);query(request);const member=await linked(discordId);const b=await body(request,['nameRevision','username','actorDiscordId']);
     if(!int(b.nameRevision)||b.actorDiscordId!==undefined&&b.actorDiscordId!==null&&!snowflake(b.actorDiscordId))fail(422,'A name revision and optional actor Discord ID are required.');
     const update=parseProfileUpdate({username:b.username});if(!update?.username)fail(422,'Use a website base name of 1–50 characters.');
-    const {settings}=await integration();if(!settings.nicknameSync||(settings.syncExemptUserIds as string[]).includes(discordId))fail(409,'Name synchronization is disabled for this member.');
     const result=await transaction(async tx=>{
+      const {settings}=await integration(tx);
+      if(!settings.nicknameSync||(settings.syncExemptUserIds as string[]).includes(discordId))fail(409,'Name synchronization is disabled for this member.');
       const changed=await tx.user.updateMany({where:{id:member.id,nameRevision:Number(b.nameRevision)},data:{username:update!.username,nameRevision:{increment:1}}});
       if(!changed.count)fail(409,'The accepted name changed. Refresh the member before syncing.');
       const saved=await tx.user.findUniqueOrThrow({where:{id:member.id},select:{id:true,username:true,nameRevision:true}});

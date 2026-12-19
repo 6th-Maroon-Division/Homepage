@@ -30,7 +30,8 @@ reconciliation rather than resetting punishment attempts.
 
 Queuing an early release atomically sets `releaseRequestedAt` and advances the
 case version for every outstanding timeout for the same guild member. This
-also blocks late submissions for triggers that predate the release request. The release worker must
+blocks all new timeout reservations for that member until release is confirmed.
+After confirmation, triggers at or before the release request remain blocked. The release worker must
 present its live command claim to the execution endpoint using `action: release`.
 The endpoint refuses while any timeout reservation for that member is unresolved. Successful
 command completion checks the same fence before recording `releasedAt`.

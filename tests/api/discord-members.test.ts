@@ -188,7 +188,10 @@ describe('Discord name synchronization revision safety', () => {
     expect(mocks.db.user.updateMany).not.toHaveBeenCalled();
   });
   it.each([{ nicknameSync: false }, { syncExemptUserIds: [discordId] }])('honors name synchronization settings %j', async patch => {
-    enable(patch);
+    mocks.db.$transaction.mockImplementationOnce(async fn => {
+      enable(patch);
+      return fn(mocks.db);
+    });
     expect((await name(req('PATCH', { username: 'Falcon', nameRevision: 3 }), params())).status).toBe(409);
     expect(mocks.db.user.updateMany).not.toHaveBeenCalled();
   });
