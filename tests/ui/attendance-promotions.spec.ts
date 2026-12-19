@@ -121,6 +121,9 @@ test('automatic promotion button applies a real promotion and reports API failur
   const op = await db.orbat.create({ data: { name: 'UI Auto Main Op', isMainOp: true } });
   await db.attendance.create({ data: { userId: user.id, orbatId: op.id, status: 'present' } });
   await login();
+  // Opening the live stream refreshes the queue and can disable Auto Rankup
+  // mid-click. Keep this workflow on the initial load and real POST responses.
+  await page.route('**/api/ranks/promotions/events', route => route.fulfill({ status: 204 }));
   await page.goto('/admin/promotions');
   page.on('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Auto Rankup', exact: true }).click();
