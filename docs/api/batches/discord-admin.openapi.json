@@ -5919,7 +5919,8 @@
                             "ready",
                             "queued",
                             "succeeded",
-                            "failed"
+                            "failed",
+                            "cancelled"
                           ]
                         },
                         "nextPage": {
@@ -9467,7 +9468,8 @@
               "ready",
               "queued",
               "succeeded",
-              "failed"
+              "failed",
+              "cancelled"
             ]
           },
           "nextPage": {

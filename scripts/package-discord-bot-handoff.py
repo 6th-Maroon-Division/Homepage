@@ -44,8 +44,10 @@ for folder, pattern in (
     ('tests/ui', 'discord-admin.spec.ts'),
 ):
     references.extend(sorted((root / folder).glob(pattern)))
-for migration in sorted((root / 'prisma/migrations').glob('*discord*/migration.sql')):
-    references.append(migration)
+migrations = root / 'prisma/migrations'
+references.extend(sorted(migrations.glob('*discord*/migration.sql')))
+# Required by DiscordCommand even though the migration name lacks "discord".
+references.append(migrations / '20261219190000_bulk_receipt_pages/migration.sql')
 for path in references:
     add(path, 'website-reference/' + path.relative_to(root).as_posix())
 manifest = {
