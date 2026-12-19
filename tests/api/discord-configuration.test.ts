@@ -157,7 +157,8 @@ describe('Discord retention policy route', () => {
     mocks.db.discordEvidence.findMany.mockResolvedValueOnce([{ id: 1, capturedAt, expiresAt: new Date('2026-01-08T00:00:00Z') }, { id: 2, capturedAt, expiresAt: new Date('2026-03-01T00:00:00Z') }]).mockResolvedValueOnce([]);
     expect((await PATCH(req('retention', 'PATCH', { revision: 4, retention: { mode: 'days', days: 14 } }))).status).toBe(200);
     expect(mocks.db.discordEvidence.update).toHaveBeenCalledTimes(1);
-    expect(mocks.db.discordEvidence.update).toHaveBeenCalledWith({ where: { id: 1 }, data: { expiresAt: new Date('2026-01-15T00:00:00Z'), version: { increment: 1 } } });
+    expect(mocks.db.discordEvidence.findMany.mock.calls[0][0].select).toEqual({id:true,capturedAt:true,expiresAt:true});
+    expect(mocks.db.discordEvidence.update).toHaveBeenCalledWith({ select:{id:true}, where: { id: 1 }, data: { expiresAt: new Date('2026-01-15T00:00:00Z'), version: { increment: 1 } } });
     expect(mocks.db.discordEvidence.findMany.mock.calls[1][0].where.id).toEqual({ gt: 2 });
   });
   it('marks existing active evidence indefinite without resurrecting deleted records', async () => {

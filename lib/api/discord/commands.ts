@@ -1,3 +1,4 @@
+import { memberTimeouts, requireSafeRelease } from './timeout-fence';
 import { isDeepStrictEqual } from 'node:util';
 import { guardBulkCommand, completeBulkCommand } from './bulk-roles';
 import { randomUUID } from 'node:crypto';
@@ -168,8 +169,13 @@ export function complete(request:Request,value:string) {
       if(b.success&&row!.kind==='timeout.release') {
         const caseId=(row!.payload as {caseId:number}).caseId;
         const mc=await tx.discordModerationCase.findUnique({where:{id:caseId}});
-        if(!mc?.releaseRequestedAt||record(mc.execution)&&mc.execution.phase==='reserved')fail(409,'Resolve outstanding punishment before confirming release.');
-        await tx.discordModerationCase.update({where:{id:caseId},data:{releasedAt:new Date(),status:'released'}});
+        const releaseRequestedAt = await requireSafeRelease(tx, mc);
+        const data = { releasedAt: new Date(), status: 'released' };
+        await tx.discordModerationCase.update({where:{id:caseId},data});
+        await tx.discordModerationCase.updateMany({
+          where: { ...memberTimeouts(mc!), releaseRequestedAt: { lte: releaseRequestedAt }, releasedAt: null },
+          data,
+        });
       }
       const updated=await tx.discordCommand.update({where:{id:commandId},data:{status:b.success?'succeeded':'failed',result:json(b.result),errorCode:b.success?null:String(b.errorCode??'discord_action_failed'),leaseUntil:null}});
       await writeApiAudit(tx,c,{action:'discord.command.completed',resource:'discord_command',resourceId:value,outcome:'success',after:{status:updated.status}});return updated;

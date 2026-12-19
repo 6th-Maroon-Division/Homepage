@@ -19,7 +19,7 @@ beforeAll(async()=>{
  await prisma.discordIntegration.upsert({where:{id:1},create:{id:1,revision:1,settings:{settings:{...defaultSettings(),guildId:guild,honeypotEnabled:true,membershipRoleIds:[role]}}},update:{revision:1,settings:{settings:{...defaultSettings(),guildId:guild,honeypotEnabled:true,membershipRoleIds:[role]}}}});
 });
 afterAll(async()=>{await prisma.$disconnect();});
-const fixture=()=>prisma.discordModerationCase.create({data:{triggerId:String(BigInt('970000000000000100')+BigInt(++serial)),guildId:guild,memberId:member,roleIds:[role],configRevision:1,configSnapshot:{timeoutHours:24},action:'timeout',status:'pending',occurredAt:new Date(),timeoutUntil:new Date(Date.now()+86400000)}});
+const fixture=(memberId=member, occurredAt=new Date())=>prisma.discordModerationCase.create({data:{triggerId:String(BigInt('970000000000000100')+BigInt(++serial)),guildId:guild,memberId,roleIds:[role],configRevision:1,configSnapshot:{timeoutHours:24},action:'timeout',status:'pending',occurredAt,timeoutUntil:new Date(Date.now()+86400000)}});
 const reserve={action:'reserve',requestKey:'execution-original',version:1,configRevision:1,roleIds:[role]};
 async function runningRelease(id:number){
  const response=await release(req({requestKey:'release-'+id},false),ctx(id));expect(response.status).toBe(202);const command=(await response.json()).data;
@@ -51,4 +51,45 @@ test('reviewed retry does not create autonomous pending work and requires its cu
  await prisma.discordCommand.update({where:{id:command.id},data:{status:'running',claimedBy:tokenId,claimToken:'review-claim',leaseUntil:new Date(Date.now()+300000)}});
  expect((await execute(req({...reserve,version:2,commandId:command.id,claimToken:'review-claim',generation:1}),ctx(mc.id))).status).toBe(200);
  expect((await retry(req({requestKey:'duplicate-review',action:'punishment',version:2},false),ctx(mc.id))).status).toBe(409);
+});
+
+test('a retired execution key stays replay-only after another attempt settles', async () => {
+  const item = await fixture('970000000000000012');
+  const attempt = async (requestKey: string) => {
+    const result = await execute(req({...reserve,requestKey}),ctx(item.id));
+    expect(result.status).toBe(200);
+    return (await result.json()).data;
+  };
+  const settle = (token: string) => execute(req({action:'settle',token}),ctx(item.id));
+  const first = await attempt('attempt-A');
+  expect((await settle(first.token)).status).toBe(200);
+  const second = await attempt('attempt-B');
+  expect(second.replay).toBe(false);
+  expect(second.token).not.toBe(first.token);
+  expect((await settle(second.token)).status).toBe(200);
+  expect(await attempt('attempt-A')).toEqual({...first,replay:true,settled:true});
+  expect(await attempt('attempt-B')).toEqual({...second,replay:true,settled:true});
+});
+
+test('release fences sibling timeouts and waits for every unresolved member reservation', async () => {
+  const subject = '970000000000000013';
+  const older = await fixture(subject);
+  const pending = await fixture(subject);
+  const target = await fixture(subject);
+  const unrelated = await fixture('970000000000000014');
+  const reserved = await execute(req(reserve),ctx(older.id));
+  const token = (await reserved.json()).data.token;
+  const claim = await runningRelease(target.id);
+  const prepare = () => execute(req({action:'release',...claim}),ctx(target.id));
+  const finish = () => complete(req({claimToken:claim.claimToken,generation:claim.generation,success:true,result:{}}),ctx(claim.commandId));
+  expect((await execute(req(reserve),ctx(pending.id))).status).toBe(409);
+  expect((await execute(req(reserve),ctx(unrelated.id))).status).toBe(200);
+  expect((await prepare()).status).toBe(409);
+  expect((await finish()).status).toBe(409);
+  expect((await execute(req({action:'settle',token}),ctx(older.id))).status).toBe(200);
+  expect((await prepare()).status).toBe(200);
+  expect((await finish()).status).toBe(200);
+  expect(await prisma.discordModerationCase.count({where:{memberId:subject,status:'released'}})).toBe(3);
+  const delayed = await fixture(subject,older.occurredAt);
+  expect((await execute(req(reserve),ctx(delayed.id))).status).toBe(409);
 });

@@ -211,8 +211,10 @@ Duplicate case/message uploads are idempotent only when their stored content
 matches. Deleted evidence cannot be revived through upload.
 
 `GET /discord/evidence?state=active|deleted&caseId={id}` requires evidence-view and
-returns content plus files only in authorized, audited, private/no-store
-responses. `PATCH /discord/evidence/{id}` takes `{version,action}` with `delete`,
+returns text and attachment metadata only. The zero-based array position identifies
+a file for `GET /discord/evidence/{id}/attachments/{index}`. This endpoint checks
+evidence-view and recovery eligibility again, audits access and serves a single
+private, no-store binary download. `PATCH /discord/evidence/{id}` takes `{version,action}` with `delete`,
 `restore`, or `indefinite`. It requires evidence-view plus the matching action
 permission. The seven-day recovery clock cannot be reset by deleting again.
 Indefinite evidence still permits manual deletion. Restore preserves indefinite

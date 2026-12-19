@@ -12,7 +12,7 @@ for file in (root/'docs/api/batches').glob('*.openapi.json'):
         if path.startswith('/discord/') and path in spec['paths']:
             doc['paths'][path]=spec['paths'][path];changed=True
     if '/discord/cases' in doc.get('paths',{}):
-        for path in ['/discord/cases/{id}/execution','/discord/cases/{id}/retry']:
+        for path in ['/discord/cases/{id}/execution','/discord/cases/{id}/retry','/discord/evidence/{id}/attachments/{index}']:
             doc['paths'][path]=spec['paths'][path]
     for name in list(doc.get('components',{}).get('schemas',{})):
         if name.startswith('Discord') and name in spec['components']['schemas']:

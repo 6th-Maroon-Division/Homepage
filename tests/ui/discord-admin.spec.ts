@@ -9,6 +9,7 @@ const initialSettings = () => ({ ...defaultSettings(), guildId, websiteUrl: 'htt
 // The bot is a separate service: these tests deliberately verify saved / queued
 // website state without pretending that Discord has applied an action.
 test.beforeEach(async ({ db }) => {
+  await db.discordConfigurationRevision.deleteMany({});
   await db.discordIntegration.upsert({
     where: { id: 1 },
     create: { id: 1, revision: 1, appliedRevision: 0, settings: { settings: initialSettings(), retention: { mode: 'days', days: 7 } } },
@@ -61,7 +62,8 @@ test('evidence-view delegation exposes evidence without deletion or configuratio
   } });
   const evidence = await db.discordEvidence.create({ data: {
     caseId: moderationCase.id, messageId: '833333333333333332', channelId: '833333333333333333', authorId: memberId,
-    sentAt: occurredAt, content: 'Restricted browser-test moderation evidence.', attachments: [],
+    sentAt: occurredAt, content: 'Restricted browser-test moderation evidence.',
+    attachments: [{name:'review.txt',contentType:'text/plain',dataBase64:Buffer.from('test evidence').toString('base64')}],
     expiresAt: new Date(Date.now() + 7 * 86400000),
   } });
   try {
@@ -73,6 +75,9 @@ test('evidence-view delegation exposes evidence without deletion or configuratio
     await page.getByRole('button', { name: 'Evidence', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Restricted moderation evidence', exact: true })).toBeVisible();
     await expect(page.getByText('Restricted browser-test moderation evidence.', { exact: true })).toBeVisible();
+    const download = page.waitForEvent('download');
+    await page.getByRole('link',{name:'Download review.txt'}).click();
+    expect((await download).suggestedFilename()).toBe('review.txt');
     await expect(page.getByRole('button', { name: 'Delete evidence', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Restore evidence', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Keep indefinitely', exact: true })).toHaveCount(0);
@@ -261,4 +266,36 @@ test('changing evidence filters cancels stale rows and cursors and supports text
     release.resolve();
     await page.unroute(path);
   }
+});
+
+test('retention-only delegates can save policy with a blank website URL', async ({page,login,db,seed}) => {
+  const permission = await db.permission.findUniqueOrThrow({where:{key:'discord:evidence_retention'}});
+  const grant = await db.userPermission.create({data:{userId:seed.memberId,permissionId:permission.id,value:1}});
+  try {
+    await db.discordIntegration.update({where:{id:1},data:{settings:{settings:defaultSettings(),retention:{mode:'days',days:7}}}});
+    await login('member');
+    await page.goto('/admin/discord');
+    await expect(page.getByLabel('Public website URL',{exact:true})).toHaveValue('');
+    await expect(page.getByRole('button',{name:'Save configuration'})).toHaveCount(0);
+    await page.getByLabel('Days',{exact:true}).fill('30');
+    await page.getByRole('button',{name:'Save retention policy'}).click();
+    await expect(page.locator('main').getByRole('status')).toContainText('Evidence retention updated.');
+    const saved = await db.discordIntegration.findUniqueOrThrow({where:{id:1}});
+    expect(saved.settings).toMatchObject({settings:{websiteUrl:''},retention:{days:30}});
+  } finally {
+    await db.userPermission.delete({where:{id:grant.id}});
+  }
+});
+
+test('activity shows generic retry only for commands that support it', async ({page,login}) => {
+  const kinds = ['bulk.preview','bulk.execute','join.retry','moderation.retry','cleanup.retry','welcome.test'];
+  await login();
+  await page.route('**/api/discord/commands?*', route => route.fulfill({json:{
+    data:kinds.map((kind,id)=>({id,kind,status:'failed',createdAt:new Date().toISOString()})),meta:{},
+  }}));
+  await page.goto('/admin/discord');
+  await page.getByRole('button',{name:'Activity',exact:true}).click();
+  await expect(page.getByRole('article')).toHaveCount(kinds.length);
+  await expect(page.getByRole('button',{name:'Retry',exact:true})).toHaveCount(1);
+  await expect(page.getByRole('article').filter({hasText:'welcome.test'}).getByRole('button',{name:'Retry'})).toBeEnabled();
 });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => {
   const model = () => ({ findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() });
-  return { session: vi.fn(), db: { user: model(), botToken: model(), discordIntegration: model(), discordCommand: model(), discordModerationCase: model(), discordEvidence: model(), apiAuditLog: model(), $transaction: vi.fn() } };
+  return { session: vi.fn(), db: { $queryRaw: vi.fn(), user: model(), botToken: model(), discordIntegration: model(), discordCommand: model(), discordModerationCase: model(), discordEvidence: model(), apiAuditLog: model(), $transaction: vi.fn() } };
 });
 vi.mock('@/lib/prisma', () => ({ prisma: mocks.db }));
 vi.mock('next-auth', () => ({ getServerSession: mocks.session }));
@@ -42,6 +42,7 @@ beforeEach(() => {
   mocks.db.discordModerationCase.update.mockImplementation(async ({ data }) => ({ ...mc, ...data }));
   mocks.db.discordEvidence.findUnique.mockResolvedValue(er);
   mocks.db.discordEvidence.findMany.mockResolvedValue([er]);
+  mocks.db.$queryRaw.mockResolvedValue([]);
   mocks.db.discordEvidence.create.mockImplementation(async ({ data }) => ({ ...er, ...data }));
   mocks.db.discordEvidence.update.mockImplementation(async ({ data }) => ({ ...er, ...data, version: 2 }));
   mocks.db.discordEvidence.updateMany.mockResolvedValue({ count: 1 });
@@ -77,6 +78,15 @@ describe('moderation credentials and independent capabilities', () => {
     grants('discord:evidence_view');
     expect((await evidenceAction(req('PATCH', { action, version: 1 }), ctx())).status).toBe(403);
     expect(mocks.db.discordEvidence.update).not.toHaveBeenCalled();
+  });
+  it('projects attachment metadata only for the visible evidence page', async () => {
+    grants('discord:evidence_view');
+    mocks.db.discordEvidence.findMany.mockResolvedValue([er, {...er,id:2}]);
+    mocks.db.$queryRaw.mockResolvedValue([{id:1,files:[{name:attachment.name,contentType:attachment.contentType}]}]);
+    const response = await evidence(req('GET',{},false,'?limit=1'));
+    expect(mocks.db.discordEvidence.findMany.mock.calls[0][0].select).not.toHaveProperty('attachments');
+    expect(mocks.db.$queryRaw.mock.calls[0][1]).toEqual([1]);
+    expect(JSON.stringify(await response.json())).not.toContain('dataBase64');
   });
   it('makes evidence responses private and audits access without copying content into audit', async () => {
     grants('discord:evidence_view');

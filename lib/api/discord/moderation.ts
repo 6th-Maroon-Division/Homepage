@@ -1,3 +1,4 @@
+import { memberTimeouts } from './timeout-fence';
 import type { DiscordModerationCase } from '@/generated/prisma/client';
 import { prisma } from '@/lib/prisma';
 import { apiSuccess } from '@/lib/api/response';
@@ -69,7 +70,15 @@ export function release(request:Request,value:string) {
       const pending=await tx.discordCommand.findFirst({where:{kind:'timeout.release',status:{in:['pending','running']},payload:{path:['caseId'],equals:caseId}}});
       if(pending&&pending.requestKey!==b.requestKey)fail(409,'Release is already pending.');
       const command=await enqueue(tx,p,c,b.requestKey,'timeout.release',{caseId,memberId:mc!.memberId,guildId:mc!.guildId,...(b.reason!==undefined?{reason:b.reason}:{})});
-      if(!mc!.releaseRequestedAt)await tx.discordModerationCase.update({where:{id:caseId},data:{releaseRequestedAt:new Date(),executionVersion:{increment:1}}});
+      if (!mc!.releaseRequestedAt) {
+        const releaseRequestedAt = new Date();
+        const data = { releaseRequestedAt, executionVersion: { increment: 1 } };
+        await tx.discordModerationCase.update({ where: { id: caseId }, data });
+        await tx.discordModerationCase.updateMany({
+          where: { ...memberTimeouts(mc!), releaseRequestedAt: null, releasedAt: null },
+          data,
+        });
+      }
       return command;
     });return apiSuccess(commandDto(result),{status:202});
   });

@@ -38,11 +38,11 @@ export function configuration(request:Request, method:'GET'|'PUT'|'PATCH') {
         else if(old.retention.mode==='days' && retention.days!>old.retention.days!) {
           let cursor=0;
           for(;;) {
-            const items=await tx.discordEvidence.findMany({where:{id:{gt:cursor},deletedAt:null,purgedAt:null,indefinite:false},orderBy:{id:'asc'},take:100});
+            const items=await tx.discordEvidence.findMany({where:{id:{gt:cursor},deletedAt:null,purgedAt:null,indefinite:false},select:{id:true,capturedAt:true,expiresAt:true},orderBy:{id:'asc'},take:100});
             if(!items.length) break;
             for(const item of items) {
               const expiresAt=new Date(item.capturedAt.getTime()+retention.days!*86400000);
-              if(item.expiresAt && expiresAt>item.expiresAt) await tx.discordEvidence.update({where:{id:item.id},data:{expiresAt,version:{increment:1}}});
+              if(item.expiresAt && expiresAt>item.expiresAt) await tx.discordEvidence.update({where:{id:item.id},select:{id:true},data:{expiresAt,version:{increment:1}}});
             }
             cursor=items.at(-1)!.id;
           }

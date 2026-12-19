@@ -15,7 +15,9 @@ configuration revision and freshly fetched member roles. The website checks the
 current honeypot policy and classification in a serializable transaction. A new
 reservation returns a token and `replay: false`, permitting one dispatch. A replay
 returns `replay: true` and never authorizes another dispatch. Tokens belong to the
-bot credential that reserved the execution.
+bot credential that reserved the execution. The case retains settled receipts
+inside the private execution JSON when a newer reservation replaces them. Reusing
+an earlier key returns the original settled token without dispatch permission.
 
 The bot persists the token before dispatch and persists the intended timeout
 expiry before sending the Discord request. An applied punishment is reported
@@ -27,9 +29,10 @@ uncertain effects without repeating them; bounded backoff continues read-only
 reconciliation rather than resetting punishment attempts.
 
 Queuing an early release atomically sets `releaseRequestedAt` and advances the
-case version. New punishment reservations are refused. The release worker must
+case version for every outstanding timeout for the same guild member. This
+also blocks late submissions for triggers that predate the release request. The release worker must
 present its live command claim to the execution endpoint using `action: release`.
-The endpoint refuses while a punishment reservation is unresolved. Successful
+The endpoint refuses while any timeout reservation for that member is unresolved. Successful
 command completion checks the same fence before recording `releasedAt`.
 
 Reservations do not expire. A stalled or unprovable request deliberately blocks

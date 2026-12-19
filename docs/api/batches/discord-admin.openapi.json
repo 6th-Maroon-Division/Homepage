@@ -2357,7 +2357,7 @@
           "Discord integration"
         ],
         "summary": "Read restricted moderation evidence",
-        "description": "Requires discord:evidence_view and audits access. Includes captured attachment bytes. state=active (default) or deleted (within recovery window); purged and expired-recovery records are not returned. Responses are private/no-store.",
+        "description": "Requires discord:evidence_view and audits access. Includes attachment metadata only. Download bytes separately by zero-based index. state=active (default) or deleted (within recovery window); purged and expired-recovery records are not returned. Responses are private/no-store.",
         "security": [
           {
             "sessionCookie": []
@@ -6811,7 +6811,7 @@
           "Discord integration"
         ],
         "summary": "Reserve or settle moderation execution and prepare timeout release",
-        "description": "Bot token only. reserve atomically checks current policy, captured fresh member roles, configuration revision, case executionVersion and optional reviewed retry claim. A new reservation permits one dispatch. Replays return replay=true and must never dispatch again. settle certifies a definite rejection with no remote effect, never an uncertain timeout. Applied outcomes use the case PATCH and matching executionToken. release validates an active timeout.release claim and refuses while a reservation is unresolved. Reservations have no automatic expiry: uncertainty blocks release until reconciled; stop old bot processes before upgrading.",
+        "description": "Bot token only. reserve atomically checks current policy, captured fresh member roles, configuration revision, case executionVersion and optional reviewed retry claim. A new reservation permits one dispatch. Replays including superseded attempts return replay=true and must never dispatch again. settle certifies a definite rejection with no remote effect, never an uncertain timeout. Applied outcomes use the case PATCH and matching executionToken. release validates an active timeout.release claim and refuses while any timeout reservation for the same member and guild is unresolved. Reservations have no automatic expiry: uncertainty blocks release until reconciled; stop old bot processes before upgrading.",
         "security": [
           {
             "apiKey": []
@@ -6956,10 +6956,14 @@
                     "pattern": "^[-a-zA-Z0-9_:]{8,150}$"
                   },
                   "version": {
-                    "source": "id001"
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
                   },
                   "configRevision": {
-                    "source": "id001"
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
                   },
                   "roleIds": {
                     "type": "array",
@@ -6970,7 +6974,9 @@
                     }
                   },
                   "token": {
-                    "source": "id002"
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 150
                   },
                   "commandId": {
                     "type": [
@@ -6987,7 +6993,12 @@
                     "maxLength": 150
                   },
                   "generation": {
-                    "source": "id003"
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 1,
+                    "maximum": 2147483647
                   }
                 },
                 "required": [
@@ -7021,6 +7032,15 @@
                     "properties": {
                       "action": {
                         "const": "release"
+                      },
+                      "generation": {
+                        "type": "integer"
+                      },
+                      "commandId": {
+                        "type": "integer"
+                      },
+                      "claimToken": {
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -7177,6 +7197,112 @@
                   "action",
                   "version"
                 ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/discord/evidence/{id}/attachments/{index}": {
+      "get": {
+        "tags": [
+          "Discord integration"
+        ],
+        "summary": "Download a single captured evidence attachment",
+        "description": "Requires discord:evidence_view. Audits the download, sends private no-store bytes and refuses purged or expired recovery records.",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "in": "path",
+            "name": "index",
+            "required": true,
+            "description": "Zero-based position in the immutable attachments list",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Captured file",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid evidence ID or index",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Evidence access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Attachment unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
               }
             }
           }
@@ -7956,10 +8082,8 @@
             "maxLength": 20000
           },
           "attachments": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
+            "maxItems": 10,
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -7972,17 +8096,11 @@
                 "contentType": {
                   "type": "string",
                   "maxLength": 100
-                },
-                "dataBase64": {
-                  "type": "string",
-                  "format": "byte",
-                  "maxLength": 11200000
                 }
               },
               "required": [
                 "name",
-                "contentType",
-                "dataBase64"
+                "contentType"
               ]
             }
           },
