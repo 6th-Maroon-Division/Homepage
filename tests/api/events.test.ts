@@ -189,3 +189,23 @@ test.each(['discord', 'member'])('durable %s invalidations use the same cursor a
     expect(chunk).not.toContain('secret');
   } finally { await reader.cancel(); }
 });
+
+test.each(['application/json', 'text/event-stream'])('projects and audits only validated cancellation recipients over %s', async accept => {
+  const recipients = [{ userId: 4, trainingRequestId: null }, { userId: 7, trainingRequestId: 12 }];
+  const payload = { sessionId: 2, recipients: [
+    ...recipients.map(item => ({ ...item, privateReason: 'hidden' })),
+    null, [], 'invalid', {}, { userId: 8 }, { userId: 9, trainingRequestId: -1 }, { userId: 2147483648, trainingRequestId: null },
+  ] };
+  const event = { ...row(), aggregate: 'training', type: 'training.cancelled', payload };
+  mocks.db.botEvent.findMany.mockResolvedValue([event]);
+  const response = await GET(req('?aggregate=training', { accept, authorization: 'Bearer valid' }));
+  const reader = response.body!.getReader();
+  const chunk = new TextDecoder().decode((await reader.read()).value);
+  await reader.cancel();
+  const result = accept === 'application/json' ? JSON.parse(chunk).data[0] : JSON.parse(chunk.split('data: ')[1]).data;
+  expect(result.payload).toEqual({ sessionId: 2, recipients });
+  expect(mocks.db.apiAuditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'user_data.read', targetUserIds: [4, 7] }) });
+  mocks.db.botEvent.findMany.mockResolvedValue([{ ...event, type: 'training.updated' }, { ...event, payload: { sessionId: 2 } }]);
+  const others = await (await GET(req('?aggregate=training'))).json();
+  for (const other of others.data) expect(other.payload).not.toHaveProperty('recipients');
+});

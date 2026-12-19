@@ -92,6 +92,7 @@ export function parseSettings(v: unknown): { data?: DiscordSettings; error?: str
   const config: DiscordSettings = { welcomeThumbnailUrl: '', welcomeBannerUrl: '', ...(v as DiscordSettings) };
   if (['defaultRoleIds', 'membershipRoleIds', 'exemptRoleIds'].some(key => (config[key] as string[]).some(id => roleIds.has(id))) || roleIds.has(String(config.recruiterRoleId))) return { error: 'Reaction roles cannot also be default, membership, staff, or exempt roles.' };
   if ((config.defaultRoleIds as string[]).some(id => (config.membershipRoleIds as string[]).includes(id))) return { error: 'Default join roles cannot establish membership.' };
+  if ((config.defaultRoleIds as string[]).some(id => (config.exemptRoleIds as string[]).includes(id))) return { error: 'Default join roles cannot grant a honeypot exemption.' };
   if (!/^\d+(,\d+){4}$/.test(String(config.retryDelays)) || String(config.retryDelays).split(',').some(n => Number(n) < 1 || Number(n) > 86400)) return { error: 'Provide five retry delays between 1 and 86400 seconds.' };
   if (!String(config.nicknameFormat).includes('{name}') || !String(config.nicknameFormat).includes('{rank}')) return { error: 'Nickname format must contain {rank} and {name}.' };
   if (Number(config.freshnessSeconds) < Number(config.pollSeconds)) return { error: 'Configuration lifetime must cover at least one polling interval.' };

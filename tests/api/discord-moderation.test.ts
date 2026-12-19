@@ -107,6 +107,12 @@ describe('honeypot case decisions and release', () => {
       expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status: 'failed' }, true), ctx())).status).toBe(409);
     }
   });
+  it('reuses the release fence on a repeat request', async () => {
+    mocks.db.discordModerationCase.findUnique.mockResolvedValue({...mc,timeoutUntil:new Date(Date.now()+365*86400000),releaseRequestedAt:now});
+    grants('discord:timeout_release');
+    expect((await release(req('POST',{requestKey:'release-one'}),ctx())).status).toBe(202);
+    expect(mocks.db.discordModerationCase.update).not.toHaveBeenCalled();
+  });
   it('queues early release without pretending the timeout is already released', async () => {
     mocks.db.discordModerationCase.findUnique.mockResolvedValue({ ...mc, timeoutUntil: new Date(Date.now() + 365 * 86400000) });
     grants('discord:timeout_release');

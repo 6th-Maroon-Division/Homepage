@@ -226,3 +226,39 @@ test('bulk role changes queue a preview before offering confirmation', async ({p
   expect(await db.discordCommand.count({where: {kind: 'bulk.preview'}})).toBeGreaterThan(0);
   expect(await db.discordCommand.count({where: {kind: 'bulk.execute'}})).toBe(0);
 });
+
+test('changing evidence filters cancels stale rows and cursors and supports text-only recovery', async ({page, login}) => {
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const path = '**/api/discord/evidence?*';
+  await login();
+  await page.route(path, async route => {
+    const active = new URL(route.request().url()).searchParams.get('state') === 'active';
+    if (active) {
+      held.resolve();
+      await release.promise;
+    }
+    const item = {
+      id: active ? '1' : '2', authorId: memberId, capturedAt: new Date().toISOString(),
+      content: active ? 'Old active evidence' : 'Recoverable text only', attachments: null,
+      deletedAt: active ? null : new Date().toISOString(), recoverUntil: '2099-01-01T00:00:00Z',
+    };
+    await route.fulfill({ json: { data: [item], meta: { nextCursor: active ? '99' : null } } });
+  });
+  try {
+    await page.goto('/admin/discord');
+    await page.getByRole('button', {name:'Evidence', exact:true}).click();
+    await held.promise;
+    const aborted = page.waitForEvent('requestfailed', request => request.url().includes('/api/discord/evidence?') && request.url().includes('state=active'));
+    await page.getByRole('combobox', {name:'Show'}).selectOption('deleted');
+    await expect(page.getByText('Recoverable text only')).toBeVisible();
+    release.resolve();
+    await aborted;
+    await expect(page.getByRole('button', {name:'Restore evidence'})).toBeEnabled();
+    await expect(page.getByText('Old active evidence')).toHaveCount(0);
+    await expect(page.getByRole('button', {name:'Load more'})).toHaveCount(0);
+  } finally {
+    release.resolve();
+    await page.unroute(path);
+  }
+});

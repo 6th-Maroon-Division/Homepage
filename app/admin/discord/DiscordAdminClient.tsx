@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import BulkRoleActions from './BulkRoleActions';
 import type { Diagnostics } from '@/lib/discord/diagnostics';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from '@/lib/api/client';
 import { CONFIG_FIELDS, DEFAULT_RETENTION, defaultSettings, parseSettings, type DiscordSettings, type Retention, type RoleMenu } from '@/lib/discord/config';
 
@@ -13,7 +13,7 @@ type Command = { id: string; kind: string; status: string; errorCode: string | n
 type ConfigRevision = { id: number; revision: number; settings: DiscordSettings; createdAt: string };
 type Operation = { id: number; kind: string; status: string; attempts: number; memberId: string | null; errorCode: string | null; occurredAt: string };
 type Case = { id: string; memberId: string; action: string; status: string; executionVersion: number; executionPending: boolean; releaseRequestedAt: string | null; timeoutUntil: string | null; releasedAt: string | null; occurredAt: string; cleanup?: unknown };
-type Evidence = { id: string; caseId: string; messageId: string; authorId: string; content: string; capturedAt: string; expiresAt: string | null; indefinite: boolean; deletedAt: string | null; recoverUntil: string | null; version: number; attachments: { name: string; contentType: string; dataBase64: string }[] };
+type Evidence = { id: string; caseId: string; messageId: string; authorId: string; content: string; capturedAt: string; expiresAt: string | null; indefinite: boolean; deletedAt: string | null; recoverUntil: string | null; version: number; attachments: { name: string; contentType: string; dataBase64: string }[] | null };
 const panel = 'rounded-lg border border-[var(--border)] bg-[var(--secondary)] p-5';
 const box = `${panel} space-y-4`;
 const input = 'w-full rounded border border-[var(--border)] bg-[var(--background)] px-3 py-2 disabled:opacity-60';
@@ -33,7 +33,9 @@ export default function DiscordAdminClient({ permissions, defaultWebsiteUrl = ''
   const [idDrafts, setIdDrafts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [now, setNow] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [working, setBusy] = useState(false);
+  const [loadingRows, setLoadingRows] = useState(false);
+  const busy = working || loadingRows;
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [tab, setTab] = useState('configuration');
@@ -58,26 +60,47 @@ export default function DiscordAdminClient({ permissions, defaultWebsiteUrl = ''
     const timer = setInterval(() => setNow(Date.now()), 15000);
     return () => { clearTimeout(start); clearInterval(timer); };
   }, [loadConfig]);
+  const rowRequest = useRef<AbortController | null>(null);
+  const rowKey = JSON.stringify([tab, evidenceState, caseFilter]);
+  const activeKey = useRef(rowKey);
   const loadRows = useCallback(async (section: string, next?: string) => {
+    if (rowKey !== activeKey.current || section !== tab || section === 'configuration' || section === 'bulk') return;
+    rowRequest.current?.abort();
+    const controller = new AbortController();
+    rowRequest.current = controller;
+    const { signal } = controller;
+    setLoadingRows(true);
     const params = new URLSearchParams({ limit: '25' });
     if (next) params.set('cursor', next);
     if (section === 'evidence') { params.set('state', evidenceState); if (caseFilter) params.set('caseId', caseFilter); }
-    if (section === 'activity') {
-      const { data, meta } = await apiRequest<Command[]>(`/api/discord/commands?${params}`); setCommands(old => next ? [...old, ...data] : data); setCursor(meta.nextCursor ?? null);
-    } else if (section === 'history') {
-      const { data, meta } = await apiRequest<ConfigRevision[]>(`/api/discord/config/history?${params}`); setHistory(old => next ? [...old, ...data] : data); setCursor(meta.nextCursor ?? null);
-    } else if (section === 'operations') {
-      const { data, meta } = await apiRequest<Operation[]>(`/api/discord/operations?${params}`); setOperations(old => next ? [...old, ...data] : data); setCursor(meta.nextCursor ?? null);
-    } else if (section === 'moderation') {
-      const { data, meta } = await apiRequest<Case[]>(`/api/discord/cases?${params}`); setCases(old => next ? [...old, ...data] : data); setCursor(meta.nextCursor ?? null);
-    } else if (section === 'evidence') {
-      const { data, meta } = await apiRequest<Evidence[]>(`/api/discord/evidence?${params}`); setEvidence(old => next ? [...old, ...data] : data); setCursor(meta.nextCursor ?? null);
+    async function read<T>(path: string, setRows: React.Dispatch<React.SetStateAction<T[]>>) {
+      const { data, meta } = await apiRequest<T[]>(`/api/discord/${path}?${params}`, { signal });
+      if (signal.aborted) return;
+      setRows(old => next ? [...old, ...data] : data);
+      setCursor(meta.nextCursor ?? null);
     }
-  }, [caseFilter, evidenceState]);
+    try {
+      if (section === 'activity') await read('commands', setCommands);
+      else if (section === 'history') await read('config/history', setHistory);
+      else if (section === 'operations') await read('operations', setOperations);
+      else if (section === 'moderation') await read('cases', setCases);
+      else if (section === 'evidence') await read('evidence', setEvidence);
+    } catch (e) {
+      if (!signal.aborted) throw e;
+    } finally {
+      if (!signal.aborted) setLoadingRows(false);
+    }
+  }, [tab, rowKey, caseFilter, evidenceState]);
   useEffect(() => {
-    const timer = setTimeout(() => { setCursor(null); if (tab !== 'configuration' && tab !== 'bulk') { setBusy(true); void loadRows(tab).catch(e => setError(e.message)).finally(() => setBusy(false)); } }, 0);
-    return () => clearTimeout(timer);
-  }, [tab, loadRows]);
+    activeKey.current = rowKey;
+    const timer = setTimeout(() => {
+      setCursor(null);
+      setEvidence([]);
+      setLoadingRows(false);
+      void loadRows(tab).catch(e => setError(e.message));
+    }, 0);
+    return () => { clearTimeout(timer); rowRequest.current?.abort(); };
+  }, [tab, rowKey, loadRows]);
   const run = async (work: () => Promise<void>) => { setBusy(true); setError(''); setNotice(''); try { await work(); } catch (e) { setError(e instanceof Error ? e.message : 'Request failed.'); } finally { setBusy(false); } };
   const update = (key: string, value: DiscordSettings[string]) => { setSettings(old => ({ ...old, [key]: value })); setDirty(true); };
   const updateMenu = (index: number, patch: Partial<RoleMenu>) => update('menus', settings.menus.map((menu, i) => i === index ? { ...menu, ...patch } : menu));
@@ -104,7 +127,7 @@ export default function DiscordAdminClient({ permissions, defaultWebsiteUrl = ''
       await loadRows('evidence'); setNotice(`Evidence ${action === 'indefinite' ? 'marked for indefinite retention' : action === 'restore' ? 'restored' : 'deleted with a seven-day recovery window'}.`);
     });
   };
-  const download = (attachment: Evidence['attachments'][number]) => {
+  const download = (attachment: NonNullable<Evidence['attachments']>[number]) => {
     const bytes = Uint8Array.from(atob(attachment.dataBase64), c => c.charCodeAt(0));
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
     const link = document.createElement('a'); link.href = url; link.download = attachment.name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -173,7 +196,7 @@ export default function DiscordAdminClient({ permissions, defaultWebsiteUrl = ''
       {tab === 'activity' && <section className={box}><h2 className="text-lg font-semibold">Action delivery</h2><p className="text-sm opacity-80">Queued means waiting for the bot, not completed.</p>{!commands.length && <p>No actions recorded.</p>}{commands.map(command => <article className="border-t border-[var(--border)] pt-3" key={command.id}><div className="flex flex-wrap justify-between gap-3"><div><strong>{command.kind}</strong> · {command.status}<p className="text-sm opacity-70">{date(command.createdAt)}</p>{command.errorCode && <p className="text-red-500">{command.errorCode}</p>}</div>{can('retry') && command.status === 'failed' && <button className={button} disabled={busy} onClick={() => run(async () => { await apiRequest(`/api/discord/commands/${command.id}/retry`, { method: 'POST', body: '{}' }); await loadRows('activity'); setNotice('Retry queued.'); })}>Retry</button>}</div></article>)}</section>}
       {tab === 'operations' && <section className={box}><h2 className="text-lg font-semibold">Automatic bot operations</h2><p className="text-sm opacity-80">Reported outcomes for join roles, welcomes, reaction roles, and rank/name synchronization.</p>{!operations.length && <p>No bot reports recorded.</p>}{operations.map(operation => <article className="border-t border-[var(--border)] pt-3 space-y-1" key={operation.id}><p><strong>{operation.kind}</strong> · {operation.status}</p><p className="text-sm opacity-70">{date(operation.occurredAt)} · {operation.attempts} attempt(s){operation.memberId && ` · Member ${operation.memberId}`}</p>{operation.errorCode && <p className="text-red-500">{operation.errorCode}</p>}{operation.kind === 'join.roles' && operation.status === 'failed' && configure && can('retry') && <button className={button} disabled={busy} onClick={() => { if (window.confirm('Retry default role assignment for this member? Honeypot bans prevent assignment.')) void run(async () => { await apiRequest(`/api/discord/operations/${operation.id}/retry`, {method: 'POST', body: JSON.stringify({requestKey: crypto.randomUUID()})}); setNotice('Join-role retry queued. Follow delivery in Activity.'); }); }}>Retry join roles</button>}</article>)}</section>}
       {tab === 'moderation' && <section className={box}><h2 className="text-lg font-semibold">Moderation cases</h2>{!cases.length && <p>No cases recorded.</p>}{cases.map(item => <article key={item.id} className="border-t border-[var(--border)] pt-3 space-y-2"><div className="flex flex-wrap justify-between gap-3"><div><strong>Member {item.memberId}</strong> · {item.action} · {item.status}<p className="text-sm opacity-70">Triggered {date(item.occurredAt)} · Timeout expiry {date(item.timeoutUntil)}{item.releasedAt && ` · Released ${date(item.releasedAt)}`}</p></div><div className="flex gap-2">{configure && can('retry') && item.status === 'failed' && !item.releaseRequestedAt && !item.releasedAt && !item.executionPending && <button className={button} disabled={busy} onClick={() => reviewCaseRetry(item, 'punishment')}>Review punishment retry</button>}{configure && can('retry') && !item.executionPending && Number((item.cleanup as {failed?: number} | null)?.failed) > 0 && <button className={button} disabled={busy} onClick={() => reviewCaseRetry(item, 'cleanup')}>Review cleanup retry</button>}{can('evidence_view') && <button className={button} onClick={() => { setCaseFilter(item.id); setTab('evidence'); }}>View evidence</button>}{can('timeout_release') && item.action === 'timeout' && !item.releasedAt && <button className={button} disabled={busy} onClick={() => { const reason = window.prompt(`Queue early timeout release for member ${item.memberId}? Optional reason:`, ''); if (reason !== null) void run(async () => { await apiRequest(`/api/discord/cases/${item.id}/release`, { method: 'POST', body: JSON.stringify({ requestKey: crypto.randomUUID(), ...(reason.trim() ? { reason: reason.trim() } : {}) }) }); await loadRows('moderation'); setNotice('Timeout release queued; it takes effect when the bot confirms completion.'); }); }}>{item.releaseRequestedAt ? 'Request release again' : 'Release timeout'}</button>}</div></div>{item.releaseRequestedAt && !item.releasedAt && <p className="text-sm">Release requested. New punishments are blocked{item.executionPending ? '; waiting for an unresolved Discord action' : ''}.</p>}{item.cleanup != null && <details><summary className="cursor-pointer text-sm">Cleanup result</summary><pre className="overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(item.cleanup, null, 2)}</pre></details>}</article>)}</section>}
-      {tab === 'evidence' && <section className={box}><h2 className="text-lg font-semibold">Restricted moderation evidence</h2><div className="flex gap-3 items-center"><label>Show<select className={input} value={evidenceState} onChange={e => setEvidenceState(e.target.value)}><option value="active">Active evidence</option><option value="deleted">Deleted · recoverable</option></select></label>{caseFilter && <button className={button} onClick={() => setCaseFilter('')}>Clear case filter</button>}</div>{!evidence.length && <p>No evidence found.</p>}{evidence.map(item => <article className="border-t border-[var(--border)] pt-4 space-y-3" key={item.id}><div><strong>Member {item.authorId}</strong><p className="text-sm opacity-70">Captured {date(item.capturedAt)} · {item.indefinite ? 'Keep indefinitely' : `Retention until ${date(item.expiresAt)}`}</p>{item.deletedAt && <p className="text-sm">Deleted {date(item.deletedAt)} · Recoverable until {date(item.recoverUntil)}</p>}</div><pre className="whitespace-pre-wrap break-words rounded bg-[var(--background)] p-3 text-sm">{item.content || '(No text content)'}</pre><div className="flex flex-wrap gap-2">{item.attachments.map((attachment, i) => <button key={i} className={button} onClick={() => download(attachment)}>Download {attachment.name}</button>)}</div><div className="flex flex-wrap gap-2">{!item.deletedAt && can('evidence_delete') && <button className={button} disabled={busy} onClick={() => evidenceAction(item, 'delete')}>Delete evidence</button>}{item.deletedAt && can('evidence_restore') && <button className={button} disabled={busy || !item.recoverUntil || Date.parse(item.recoverUntil) <= now} onClick={() => evidenceAction(item, 'restore')}>Restore evidence</button>}{!item.deletedAt && !item.indefinite && can('evidence_retention') && <button className={button} disabled={busy} onClick={() => evidenceAction(item, 'indefinite')}>Keep indefinitely</button>}</div></article>)}</section>}
+      {tab === 'evidence' && <section className={box}><h2 className="text-lg font-semibold">Restricted moderation evidence</h2><div className="flex gap-3 items-center"><label>Show<select className={input} value={evidenceState} onChange={e => setEvidenceState(e.target.value)}><option value="active">Active evidence</option><option value="deleted">Deleted · recoverable</option></select></label>{caseFilter && <button className={button} onClick={() => setCaseFilter('')}>Clear case filter</button>}</div>{!evidence.length && <p>No evidence found.</p>}{evidence.map(item => <article className="border-t border-[var(--border)] pt-4 space-y-3" key={item.id}><div><strong>Member {item.authorId}</strong><p className="text-sm opacity-70">Captured {date(item.capturedAt)} · {item.indefinite ? 'Keep indefinitely' : `Retention until ${date(item.expiresAt)}`}</p>{item.deletedAt && <p className="text-sm">Deleted {date(item.deletedAt)} · Recoverable until {date(item.recoverUntil)}</p>}</div><pre className="whitespace-pre-wrap break-words rounded bg-[var(--background)] p-3 text-sm">{item.content || '(No text content)'}</pre><div className="flex flex-wrap gap-2">{(item.attachments ?? []).map((attachment, i) => <button key={i} className={button} onClick={() => download(attachment)}>Download {attachment.name}</button>)}</div><div className="flex flex-wrap gap-2">{!item.deletedAt && can('evidence_delete') && <button className={button} disabled={busy} onClick={() => evidenceAction(item, 'delete')}>Delete evidence</button>}{item.deletedAt && can('evidence_restore') && <button className={button} disabled={busy || !item.recoverUntil || Date.parse(item.recoverUntil) <= now} onClick={() => evidenceAction(item, 'restore')}>Restore evidence</button>}{!item.deletedAt && !item.indefinite && can('evidence_retention') && <button className={button} disabled={busy} onClick={() => evidenceAction(item, 'indefinite')}>Keep indefinitely</button>}</div></article>)}</section>}
       {tab !== 'configuration' && cursor && <button className={button} disabled={busy} onClick={() => run(() => loadRows(tab, cursor))}>Load more</button>}
     </>}
   </main>;

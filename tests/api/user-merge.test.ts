@@ -177,3 +177,9 @@ test.each([false, true])('merge emits reconciliation for moved/discarded Discord
   expect(mocks.db.botEvent.create).toHaveBeenCalledWith({ data: { type: targetLinked ? 'member.unlinked' : 'member.linked', aggregate: 'member', aggregateId: targetLinked ? '5' : '6', payload: { userId: targetLinked ? 5 : 6, discordUserId: sourceAccount.providerUserId } } });
   if (targetLinked) expect(mocks.db.botEvent.create).toHaveBeenCalledWith({ data: { type: 'member.updated', aggregate: 'member', aggregateId: '6', payload: { userId: 6, discordUserId: targetAccount.providerUserId } } });
 });
+
+test('a permission manager cannot merge a grant they lack', async () => {
+  mocks.db.user.findUnique.mockResolvedValue({userPermissions:['user:manage','user:manage_permissions'].map(key=>({permission:{key},value:10}))});
+  mocks.db.userPermission.findMany.mockImplementation(async ({ where }) => where.userId === 5 && !where.permission ? [{permissionId:1,value:1,permission:{key:'training:mark',maxValue:255}}] : []);
+  expect((await POST(req())).status).toBe(403);
+});

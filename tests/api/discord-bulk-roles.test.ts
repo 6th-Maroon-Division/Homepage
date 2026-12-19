@@ -223,3 +223,89 @@ it('cancels expired bulk work during lease renewal instead of extending its exec
   expect(mocks.db.discordCommand.update).toHaveBeenCalledWith({where: {id: 10}, data: {status: 'cancelled', errorCode: 'bulk_preview_stale', claimToken: null, leaseUntil: null}});
   expect(mocks.db.discordCommand.updateMany).not.toHaveBeenCalled();
 });
+
+describe('bulk pagination, ownership and recovery', () => {
+  it('filters by cursor and key, and exposes the next reviewed page', async () => {
+    expect((await GET(req())).status).toBe(200);
+    expect((await GET(req(undefined,false,'?cursor=9&requestKey=bulk-request-one'))).status).toBe(200);
+    expect(mocks.db.discordBulkRoleAction.findMany).toHaveBeenCalledWith(expect.objectContaining({where:{id:{lt:9},requestKey:'bulk-request-one'}}));
+    mocks.db.discordBulkRoleAction.findUnique.mockResolvedValue({...plan(),nextPage:2});
+    expect((await (await detail(req(),context)).json()).data.nextPage).toBe(1);
+  });
+  it('accepts a current menu role and binds a replay to that role',async () => {
+    const input = {requestKey:plan().requestKey,action:'remove_menu_role',roleId:other};
+    mocks.db.discordBulkRoleAction.findUnique.mockResolvedValue({...plan(),action:input.action});
+    expect((await POST(req(input))).status).toBe(409);
+    mocks.db.discordBulkRoleAction.findUnique.mockResolvedValue(null);
+    mocks.db.discordCommand.findUnique.mockResolvedValue(null);
+    mocks.db.discordIntegration.findUnique.mockResolvedValue({revision:4,settings:{settings:{...settings(),menus:[{entries:[{roleId:other}]}]}}});
+    expect((await POST(req(input))).status).toBe(202);
+    expect(mocks.db.discordConfigurationRevision.findFirst).not.toHaveBeenCalled();
+  });
+  it('accepts nonfinal pages without sealing and enforces the final page boundary',async () => {
+    const part = {...upload(),final:false};
+    expect((await snapshot(req({...part,memberIds:[]},true),context)).status).toBe(422);
+    expect((await snapshot(req(part,true),context)).status).toBe(200);
+    expect(mocks.db.discordCommand.update).not.toHaveBeenCalled();
+    mocks.db.discordBulkRoleAction.findUnique.mockResolvedValue({...plan(),nextPage:99});
+    expect((await snapshot(req({...part,page:99},true),context)).status).toBe(409);
+    expect((await snapshot(req({...upload(),page:99},true),context)).status).toBe(200);
+  });
+  it('rejects invalid execution pages, missing snapshots and superseded claims', async () => {
+    expect((await targets(req({...credentials,page:100},true),context)).status).toBe(422);
+    mocks.db.discordCommand.findUnique.mockResolvedValueOnce(null);
+    expect((await targets(req({...credentials,page:0},true),context)).status).toBe(409);
+    mocks.db.discordBulkRoleAction.findUnique.mockResolvedValue({...plan(),executeCommandId:11});
+    expect((await targets(req({...credentials,page:0},true),context)).status).toBe(404);
+  });
+  it('rejects missing execution ids and malformed preview claims', async () => {
+    mocks.db.discordBulkRolePage.findUnique.mockResolvedValue(page());
+    expect((await targets(req({...credentials,page:0},true),context)).status).toBe(409);
+    mocks.db.discordBulkRolePage.findUnique.mockResolvedValue(null);
+    mocks.db.discordCommand.findUnique.mockResolvedValue({...command(),claimToken:null});
+    expect((await snapshot(req({...upload(),claimToken:null},true),context)).status).toBe(422);
+  });
+  it('rechecks requester grants and role identity on every page', async () => {
+    mocks.db.discordCommand.findUnique.mockResolvedValue({...command(),requestedBy:null});
+    expect((await snapshot(req(upload(),true),context)).status).toBe(403);
+    mocks.db.discordCommand.findUnique.mockResolvedValue(command());
+    mocks.db.user.findUnique.mockResolvedValueOnce(grants('unknown:permission'));
+    expect((await snapshot(req(upload(),true),context)).status).toBe(403);
+    mocks.db.discordBulkRoleAction.findUnique.mockResolvedValue({...plan(),roleIds:[other]});
+    expect((await snapshot(req(upload(),true),context)).status).toBe(409);
+    expect(mocks.db.discordBulkRolePage.create).not.toHaveBeenCalled();
+  });
+  it('validates failed outcome codes and never offers recorded members again',async () => {
+    mocks.db.discordBulkRoleAction.findUnique.mockResolvedValue({...plan(),executeCommandId:11,status:'queued'});
+    mocks.db.discordCommand.findUnique.mockResolvedValue(command('bulk.execute'));
+    mocks.db.discordBulkRolePage.findUnique.mockResolvedValue(page());
+    const report = (errorCode:unknown) => [{memberId:member,status:'failed',errorCode},{memberId:other,status:'applied'}];
+    for (const code of [1,'invalid code']) {
+      expect((await outcomes(req({...credentials,page:0,outcomes:report(code)},true),context)).status).toBe(422);
+    }
+    const recorded = report('role_hierarchy');
+    expect((await outcomes(req({...credentials,page:0,outcomes:recorded},true),context)).status).toBe(200);
+    mocks.db.discordBulkRolePage.findUnique.mockResolvedValue({...page(),final:false,outcomes:recorded});
+    const result = await targets(req({...credentials,page:0},true),context);
+    expect((await result.json()).data).toMatchObject({memberIds:[],recordedOutcomes:recorded,nextPage:1});
+  });
+  it('rejects vanished or superseded plans and records terminal failure',async () => {
+    const {guardBulkCommand,completeBulkCommand} = await import('@/lib/api/discord/bulk-roles');
+    const {commandInvalidReason} = await import('@/lib/api/discord/commands');
+    const db = mocks.db as unknown as Parameters<typeof guardBulkCommand>[0];
+    const preview = command() as unknown as Parameters<typeof guardBulkCommand>[1];
+    const execute = {...preview,id:11,kind:'bulk.execute'};
+    mocks.db.discordBulkRoleAction.findUnique.mockResolvedValue(null);
+    await expect(guardBulkCommand(db,preview)).rejects.toMatchObject({status:409});
+    await expect(completeBulkCommand(db,execute,false)).rejects.toMatchObject({status:409});
+    mocks.db.discordBulkRoleAction.findUnique.mockRejectedValueOnce(new Error('database offline'));
+    await expect(commandInvalidReason(db,preview)).rejects.toThrow('database offline');
+    mocks.db.discordBulkRoleAction.findUnique.mockResolvedValue({...plan(),status:'ready',executeCommandId:11});
+    await expect(guardBulkCommand(db,preview)).rejects.toMatchObject({status:409});
+    await expect(guardBulkCommand(db,execute)).rejects.toMatchObject({status:409});
+    mocks.db.discordBulkRoleAction.findUnique.mockResolvedValue({...plan(),status:'queued',executeCommandId:11});
+    await guardBulkCommand(db,execute);
+    await completeBulkCommand(db,execute,false);
+    expect(mocks.db.discordBulkRoleAction.update).toHaveBeenCalledWith({where:{id:1},data:{status:'failed'}});
+  });
+});

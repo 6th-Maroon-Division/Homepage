@@ -392,6 +392,10 @@ describe('exhausted join-role retry', () => {
     mocks.db.discordModerationCase.findFirst.mockResolvedValue(null);
     mocks.db.discordIntegration.findUnique.mockResolvedValue({revision: 4, settings: {settings: {...defaultSettings(), guildId: channelId, defaultRoleIds: [channelId]}}});
   });
+  it('refuses retries when the default role list was cleared', async () => {
+    mocks.db.discordIntegration.findUnique.mockResolvedValue({revision:5,settings:{settings:{...defaultSettings(),guildId:channelId}}});
+    expect((await retryOperation(req('POST',{requestKey:'join-retry-one'}),ctx())).status).toBe(409);
+  });
   it('queues only an explicit retry and leaves the original report immutable', async () => {
     expect((await retryOperation(req('POST', {requestKey: 'join-retry-one'}), ctx())).status).toBe(202);
     expect(mocks.db.discordCommand.create).toHaveBeenCalledWith({data: expect.objectContaining({kind: 'join.retry', payload: {operationId: 1, memberId: messageId, guildId: channelId, configRevision: 4}})});
@@ -414,4 +418,30 @@ describe('exhausted join-role retry', () => {
     mocks.db.discordOperation.findUnique.mockResolvedValue(null);
     expect((await retryOperation(req('POST', {requestKey: 'join-retry-one'}), ctx())).status).toBe(404);
   });
+});
+
+it('requires a new staff review after failed moderation and cleanup retries', async () => {
+  for (const kind of ['moderation.retry','cleanup.retry']) {
+    mocks.db.discordCommand.findUnique.mockResolvedValue({...row,kind,status:'failed'});
+    expect((await retry(req(),ctx())).status).toBe(409);
+  }
+});
+it('invalidates obsolete queue work before dispatch', async () => {
+  const {commandInvalidReason} = await import('@/lib/api/discord/commands');
+  const db = mocks.db as unknown as Parameters<typeof commandInvalidReason>[0];
+  const check = (kind:string,requestedBy:number|null=4) => commandInvalidReason(db,{
+    ...row,kind,requestedBy,payload:{caseId:1,executionVersion:1,configRevision:4,orbatId:1}
+  } as unknown as Parameters<typeof commandInvalidReason>[1]);
+  expect(await check('unknown')).toBe('unsupported_command');
+  expect(await check('moderation.retry',null)).toBe('permission_revoked');
+  mocks.db.discordModerationCase.findUnique.mockResolvedValue(null);
+  expect(await check('cleanup.retry')).toBe('configuration_changed');
+  mocks.db.discordModerationCase.findUnique.mockResolvedValue({guildId:channelId,executionVersion:2});
+  mocks.db.discordIntegration.findUnique.mockResolvedValue({revision:4,settings:{settings:{...defaultSettings(),guildId:channelId}}});
+  expect(await check('moderation.retry')).toBe('punishment_fenced');
+  expect(await check('cleanup.retry')).toBeNull();
+  mocks.db.discordCommand.findFirst.mockResolvedValue({id:2});
+  expect(await check('announcement.refresh')).toBe('announcement_superseded');
+  mocks.db.discordCommand.findFirst.mockResolvedValue(null);
+  expect(await check('announcement.refresh')).toBeNull();
 });

@@ -294,3 +294,22 @@ it('matches the shared website/bot semantic configuration fixtures', async () =>
   const cases=JSON.parse(readFileSync('contracts/discord-settings-cases.json','utf8')) as {name:string;patch:Record<string,unknown>;valid:boolean}[];
   for(const entry of cases)expect(!!parseSettings({...defaultSettings(),...entry.patch}).data,entry.name).toBe(entry.valid);
 });
+
+it('accepts pre-image settings but never permits an automatic exemption', () => {
+  const legacy: Record<string, unknown> = settings();
+  delete legacy.welcomeThumbnailUrl;
+  delete legacy.welcomeBannerUrl;
+  expect(parseSettings(legacy).data).toMatchObject({welcomeThumbnailUrl:'', welcomeBannerUrl:''});
+  expect(parseSettings({...settings(), defaultRoleIds:[roleId], exemptRoleIds:[roleId]}).error).toMatch(/exemption/);
+});
+it('validates recruiter and optional notification channels against a fresh inventory', async () => {
+  const {inventoryError} = await import('@/lib/discord/diagnostics');
+  const inventory = {roles:[{id:roleId,manageable:false}],channels:[{id:guildId,manageable:true}]};
+  const welcome = {...settings(), welcomeEnabled:true, welcomeChannelId:guildId, recruiterRoleId:roleId, rulesChannelId:guildId};
+  expect(inventoryError({...welcome, recruiterRoleId:''},inventory,new Date())).toBeNull();
+  expect(inventoryError(welcome, inventory, new Date())).toBeNull();
+  expect(inventoryError({...welcome, recruiterRoleId:otherRoleId},inventory,new Date())).toContain('recruiterRoleId');
+  for (const field of ['trainingNotificationChannelId','promotionNotificationChannelId']) {
+    expect(inventoryError({...welcome,[field]:otherRoleId},inventory,new Date())).toContain(field);
+  }
+});

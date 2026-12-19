@@ -26,8 +26,10 @@ const req = (method = 'GET', body?: unknown, options: { token?: string | null; k
   return new Request(`http://localhost/api/discord/members${options.path ?? `/${discordId}/orbats/8/signup`}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 };
 const enable = (patch: Record<string, unknown> = {}) => mocks.db.discordIntegration.findUnique.mockResolvedValue({ settings: { settings: { ...defaultSettings(), nicknameSync: true, ...patch }, retention: { mode: 'days', days: 7 } } });
-beforeEach(() => {
+beforeEach(async () => {
   vi.resetAllMocks();
+  const { catchFailure } = await vi.importActual<typeof import('@/lib/api/signups')>('@/lib/api/signups');
+  mocks.failure.mockImplementation(catchFailure);
   mocks.session.mockResolvedValue(null);
   mocks.db.botToken.findFirst.mockResolvedValue({ id: 7 });
   mocks.db.authAccount.findUnique.mockResolvedValue({ user: member });
@@ -214,6 +216,13 @@ describe('Discord member reconciliation edge cases', () => {
     expect(mocks.signup).not.toHaveBeenCalled();
     expect(mocks.db.slot.findUnique).not.toHaveBeenCalled();
   });
+});
+
+it('maps Prisma foreign key conflicts during Discord signup to 409', async () => {
+  mocks.signup.mockRejectedValue(Object.assign(new Error('concurrent deletion'), { code: 'P2003' }));
+  const response = await signup(req('POST', { slotId: 6 }), params());
+  expect(response.status).toBe(409);
+  expect((await response.json()).error.code).toBe('conflict');
 });
 
 it('translates structured domain conflicts without elevating the Discord member', async () => {

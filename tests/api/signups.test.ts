@@ -291,3 +291,11 @@ test('availability scopes receipts to actors and does not apply mutation keys to
   expect((await noteGet(req('GET', undefined, '', headers), noteCtx())).status).toBe(200);
   expect(mocks.db.botIdempotencyReceipt.findUnique).not.toHaveBeenCalled();
 });
+
+test('an expired availability receipt is replaced on a new edit', async () => {
+  mocks.db.botIdempotencyReceipt.findUnique.mockResolvedValue({expiresAt:new Date(0)});
+  const headers = {'Idempotency-Key':'availability-expired'};
+  expect((await notePatch(req('PATCH',{status:'unsure'},'',headers),noteCtx())).status).toBe(200);
+  const key = mocks.db.botIdempotencyReceipt.create.mock.lastCall![0].data.idempotencyKey;
+  expect(mocks.db.botIdempotencyReceipt.delete).toHaveBeenCalledWith({where:{idempotencyKey:key}});
+});

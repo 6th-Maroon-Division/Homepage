@@ -55,3 +55,56 @@ test('reviewed retries require both grants and never reset a failed case into au
 test('cleanup review can follow release without changing the punishment window or status',async()=>{
  mocks.db.discordModerationCase.findUnique.mockResolvedValue({...mc(),status:'released',releasedAt:new Date(),releaseRequestedAt:new Date()});expect((await retry(req({requestKey:'cleanup-one',action:'cleanup',version:1},false),ctx)).status).toBe(202);expect(mocks.db.discordModerationCase.update).not.toHaveBeenCalled();
 });
+
+test('rejects malformed, missing and stale execution requests before dispatch', async () => {
+  for (const body of [{action:'other'}, {action:'release'}, {...reserve, version:0}, {...reserve, commandId:0}]) {
+    expect((await execute(req(body),ctx)).status).toBe(422);
+  }
+  expect((await execute(req({...reserve,commandId:2}),ctx)).status).toBe(409);
+  mocks.db.discordModerationCase.findUnique.mockResolvedValue(null);
+  expect((await execute(req(reserve),ctx)).status).toBe(404);
+  expect(mocks.db.discordModerationCase.update).not.toHaveBeenCalled();
+});
+
+test('only the reservation owner may report failure or settle a definite rejection', async () => {
+  mocks.db.discordModerationCase.findUnique.mockResolvedValue({...mc(), execution:reservation});
+  expect((await report(req({status:'failed',executionToken:'wrong'}),ctx)).status).toBe(409);
+  const settle = (token: string) => execute(req({action:'settle',token}),ctx);
+  expect((await settle('wrong')).status).toBe(409);
+  expect(mocks.db.discordModerationCase.update).not.toHaveBeenCalled();
+  expect((await settle(reservation.token)).status).toBe(200);
+  const {execution} = mocks.db.discordModerationCase.update.mock.lastCall![0].data;
+  expect(execution).toMatchObject({phase:'settled',outcome:'not_applied'});
+  mocks.db.discordModerationCase.findUnique.mockResolvedValue({...mc(),execution});
+  expect((await settle(reservation.token)).status).toBe(200);
+});
+
+const review = (action = 'punishment', version = 1) =>
+  retry(req({requestKey:'review-key',action,version},false),ctx);
+test('rejects invalid reviews and missing cases',async () => {
+  expect((await review('other')).status).toBe(422);
+  expect((await review('cleanup',0)).status).toBe(422);
+  mocks.db.discordModerationCase.findUnique.mockResolvedValue(null);
+  expect((await review()).status).toBe(404);
+});
+test('review replay is bound to the same action, case and version', async () => {
+  const prior = {id:2,kind:'moderation.retry',payload:{caseId:1,reviewedVersion:1},requestedBy:4,createdAt:new Date(),updatedAt:new Date()};
+  mocks.db.discordCommand.findUnique.mockResolvedValue(prior);
+  expect((await review()).status).toBe(202);
+  expect((await review('cleanup')).status).toBe(409);
+  expect((await review('punishment',2)).status).toBe(409);
+  mocks.db.discordCommand.findUnique.mockResolvedValue({...prior,payload:{...prior.payload,caseId:2}});
+  expect((await review()).status).toBe(409);
+  expect(mocks.db.discordCommand.create).not.toHaveBeenCalled();
+});
+test('reviews require a failed action, current policy and no competing retry', async () => {
+  expect((await review()).status).toBe(409);
+  mocks.db.discordModerationCase.findUnique.mockResolvedValue({...mc(),cleanup:{failed:0}});
+  expect((await review('cleanup')).status).toBe(409);
+  mocks.db.discordModerationCase.findUnique.mockResolvedValue({...mc(),status:'failed'});
+  mocks.db.discordCommand.findFirst.mockResolvedValueOnce({id:3});
+  expect((await review()).status).toBe(409);
+  mocks.db.discordIntegration.findUnique.mockResolvedValue(null);
+  expect((await review()).status).toBe(409);
+  expect(mocks.db.discordCommand.create).not.toHaveBeenCalled();
+});

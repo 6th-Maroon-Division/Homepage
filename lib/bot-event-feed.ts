@@ -17,15 +17,30 @@ function eventId(value: string): bigint | null {
   return parsed <= maxEventId ? parsed : null;
 }
 
+type Recipient = { userId: number; trainingRequestId: number | null };
+const validId = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 2147483647;
+
 /** Only stable integration fields are exposed; arbitrary stored JSON is never returned. */
 export function eventDto(event: BotEvent) {
   const raw = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload) ? event.payload : {};
-  const payload: Record<string, string | number | null> = {};
+  const payload: Record<string, string | number | null | Recipient[]> = {};
   const numbers = event.aggregate === 'rank' ? ['rankHistoryId', 'userId', 'oldRankId', 'newRankId']
     : event.aggregate === 'orbat' ? ['orbatId', 'signupId', 'userId', 'oldSlotId', 'slotId'] : event.aggregate === 'discord' ? ['revision'] : event.aggregate === 'member' ? ['userId', 'nameRevision'] : ['trainingId', 'sessionId'];
   for (const key of numbers) {
     const value = raw[key];
-    if (value === null || typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 2147483647) payload[key] = value;
+    if (value === null || validId(value)) payload[key] = value;
+  }
+  if (event.aggregate === 'training' && event.type === 'training.cancelled' && Array.isArray(raw.recipients)) {
+    const recipients: Recipient[] = [];
+    for (const item of raw.recipients) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const { userId, trainingRequestId } = item;
+      if (validId(userId) && (trainingRequestId === null || validId(trainingRequestId))) {
+        recipients.push({ userId, trainingRequestId });
+      }
+    }
+    payload.recipients = recipients;
   }
   const strings = event.aggregate === 'rank' ? ['changeType', 'source'] : event.aggregate === 'orbat' ? ['name', 'status'] : event.aggregate === 'training' ? ['title', 'websiteUrl'] : [];
   for (const key of strings) if (typeof raw[key] === 'string' || raw[key] === null) payload[key] = raw[key];
@@ -38,7 +53,10 @@ export function eventDto(event: BotEvent) {
 }
 
 async function auditEvents(events: ReturnType<typeof eventDto>[], principal: ApiPrincipal, context: ApiAuditContext) {
-  const ids = [...new Set(events.map(event => event.payload.userId).filter((id): id is number => typeof id === 'number' && (principal.kind === 'bot' || id !== principal.userId)))];
+  const ids = [...new Set(events.flatMap(({ payload }) => [
+    payload.userId,
+    ...(Array.isArray(payload.recipients) ? payload.recipients.map(r => r.userId) : []),
+  ]).filter((id): id is number => typeof id === 'number' && (principal.kind === 'bot' || id !== principal.userId)))];
   if (ids.length) await writeApiAudit(prisma, context, { action: 'user_data.read', resource: 'event', targetUserIds: ids, outcome: 'success' });
 }
 export async function getEventFeed(request: Request) {

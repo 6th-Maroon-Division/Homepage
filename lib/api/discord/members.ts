@@ -69,6 +69,6 @@ export function memberOrbat(request:Request,discordId:string,value:string,kind:'
       if(current&&(current.userId!==member.id||current.slot.orbatId!==orbatId))fail(403,'This signup does not belong to the invoking member and operation.');
       const domainRequest=new Request(request.url,{method,headers:request.headers,body:JSON.stringify(method==='DELETE'?{}:{slotId:b.slotId})});
       return await mutateSignup(domainRequest,actor,c,method as 'POST'|'PATCH'|'DELETE',method==='POST'?undefined:Number(b.signupId),true);
-    }catch(error){if(error instanceof Error)throw error;return catchFailure(error);}
+    }catch(error){return catchFailure(error);}
   });
 }
