@@ -4,7 +4,7 @@ import { apiSuccess } from '@/lib/api/response';
 import { writeApiAudit } from '@/lib/api/audit';
 import { record, snowflake } from '@/lib/discord/config';
 import { RECOVERY_MS } from '@/lib/discord/evidence-maintenance';
-import { body, botOnly, demand, discordApi, fail, id, instant, int, integration, json, pagination, pageResult, query, text, transaction } from './shared';
+import { body, botOnly, demand, discordApi, fail, oneOfStrings, id, instant, int, integration, json, pagination, pageResult, query, text, transaction } from './shared';
 const evidenceSelect={id:true,caseId:true,messageId:true,channelId:true,authorId:true,sentAt:true,content:true,capturedAt:true,expiresAt:true,indefinite:true,deletedAt:true,recoverUntil:true,version:true} as const;
 
 type AttachmentInfo = { name: string; contentType: string };
@@ -83,7 +83,7 @@ export function evidence(request:Request,method:'GET'|'POST') {
 export function evidenceAction(request:Request,value:string) {
   return discordApi(request,'discord:evidence_view',async(p,c)=>{
     query(request);const evidenceId=id(value);const b=await body(request,['version','action']);
-    if(!int(b.version,1)||!['delete','restore','indefinite'].includes(String(b.action)))fail(422,'Expected version and valid evidence action required.');
+    if(!int(b.version,1)||!oneOfStrings(b.action, ['delete','restore','indefinite']))fail(422,'Expected version and valid evidence action required.');
     demand(p,b.action==='delete'?'discord:evidence_delete':b.action==='restore'?'discord:evidence_restore':'discord:evidence_retention');
     const result=await transaction(async tx=>{
       const row=await tx.discordEvidence.findUnique({where:{id:evidenceId},select:{version:true,purgedAt:true,deletedAt:true,recoverUntil:true,indefinite:true,expiresAt:true}});if(!row)fail(404,'Evidence not found.');

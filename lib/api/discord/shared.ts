@@ -10,6 +10,9 @@ import type { ApiPrincipal } from '@/lib/api/principal';
 import type { ApiAuditContext } from '@/lib/api/audit';
 export class DiscordError extends Error { constructor(public status: number, message: string) { super(message); } }
 export const fail = (status: number, message: string): never => { throw new DiscordError(status, message); };
+export function oneOfStrings(value: unknown, choices: readonly string[]): value is string {
+  return typeof value === 'string' && choices.includes(value);
+}
 export function demand(principal: ApiPrincipal, ...permissions: PermissionKey[]) { if (!permissions.every(p => hasApiPermission(principal.permissions, p))) fail(403, `Requires ${permissions.join(' and ')}.`); }
 export function botOnly(principal: ApiPrincipal): asserts principal is Extract<ApiPrincipal, {kind: 'bot'}> { if (principal.kind !== 'bot') fail(403, 'This endpoint requires an active bot API token.'); }
 export function anyDiscord(principal: ApiPrincipal) { if (!hasApiPermission(principal.permissions, 'system:super_admin') && !Object.entries(principal.permissions).some(([k,v]) => k.startsWith('discord:') && (v ?? 0) > 0)) fail(403, 'A Discord administration permission is required.'); }

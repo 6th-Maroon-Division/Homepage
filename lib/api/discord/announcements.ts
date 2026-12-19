@@ -1,7 +1,7 @@
 import { prisma } from '@/lib/prisma';
 import { apiSuccess } from '@/lib/api/response';
 import { snowflake } from '@/lib/discord/config';
-import { body, demand, discordApi, fail, id, integration, query, text, transaction } from './shared';
+import { body, demand, discordApi, fail, oneOfStrings, id, integration, query, text, transaction } from './shared';
 import { enqueue, commandDto } from './commands';
 export function announcement(request:Request,value:string,method:'GET'|'POST') {
   return discordApi(request,'discord:announce',async(p,c)=>{
@@ -14,7 +14,7 @@ export function announcement(request:Request,value:string,method:'GET'|'POST') {
       return apiSuccess({announcement,config,commands:commands.map(r=>commandDto(r))});
     }
     const b=await body(request,['requestKey','action','channelId','mention','missionText']);
-    if(!['publish','refresh','reping','repost'].includes(String(b.action))||!snowflake(b.channelId)||!text(b.missionText,1800)||!text(b.mention,30)) fail(422,'Invalid announcement request.');
+    if(!oneOfStrings(b.action, ['publish','refresh','reping','repost'])||!snowflake(b.channelId)||!text(b.missionText,1800)||!text(b.mention,30)) fail(422,'Invalid announcement request.');
     if(b.action==='repost'&&b.mention!=='none') fail(422,'Reposting a missing message must not ping. Send a separate explicit ping after recovery.');
     const command=await transaction(async tx=>{
       const {settings}=await integration(tx); if(!settings.announcementsEnabled) fail(409,'Enable announcements in Discord configuration first.');

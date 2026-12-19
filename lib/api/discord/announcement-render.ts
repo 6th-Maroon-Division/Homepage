@@ -4,7 +4,7 @@ import { apiError, apiSuccess } from '@/lib/api/response';
 import { writeApiAudit } from '@/lib/api/audit';
 import { resolveOrbatScheduleWindow } from '@/lib/orbat-schedule';
 import { snowflake } from '@/lib/discord/config';
-import { body, botOnly, discordApi, fail, id, integration, query, transaction } from './shared';
+import { body, botOnly, discordApi, fail, oneOfStrings, id, integration, query, transaction } from './shared';
 
 /** Deliberately excludes availability notes, attendance and unrelated user fields. */
 const renderSelect = {
@@ -55,7 +55,7 @@ export function announcementRender(request: Request, value: string, method: 'GET
   return discordApi(request, undefined, async (principal, audit) => {
     botOnly(principal); query(request); const orbatId = id(value);
     const input = method === 'POST' ? await body(request, ['channelId', 'messageId', 'contentRevision', 'outcome']) : null;
-    if (input && (!snowflake(input.channelId) || !snowflake(input.messageId) || typeof input.contentRevision !== 'string' || !/^[a-f0-9]{64}$/.test(input.contentRevision) || !['updated', 'missing'].includes(String(input.outcome)))) fail(422, 'A target, content revision and updated/missing outcome are required.');
+    if (input && (!snowflake(input.channelId) || !snowflake(input.messageId) || typeof input.contentRevision !== 'string' || !/^[a-f0-9]{64}$/.test(input.contentRevision) || !oneOfStrings(input.outcome, ['updated', 'missing']))) fail(422, 'A target, content revision and updated/missing outcome are required.');
     const result = await transaction(async tx => {
       const current = await snapshot(tx, orbatId);
       const { announcement, content, contentRevision } = current;

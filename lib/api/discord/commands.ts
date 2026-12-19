@@ -11,7 +11,7 @@ import { apiSuccess } from '@/lib/api/response';
 import { hasApiPermission, parsePermissionGrants } from '@/lib/api/permissions';
 import { writeApiAudit } from '@/lib/api/audit';
 import { record, snowflake } from '@/lib/discord/config';
-import { anyDiscord, body, botOnly, demand, DiscordError, discordApi, fail, id, int, integration, json, pagination, pageResult, query, text, transaction } from './shared';
+import { anyDiscord, body, botOnly, demand, DiscordError, discordApi, fail, oneOfStrings, id, int, integration, json, pagination, pageResult, query, text, transaction } from './shared';
 export const commandPermissions:Record<string,PermissionKey>={'moderation.retry':'discord:configure','cleanup.retry':'discord:configure','join.retry':'discord:configure','bulk.preview':'discord:configure','bulk.execute':'discord:configure','menu.publish':'discord:configure','welcome.test':'discord:configure','sync.all':'discord:configure','announcement.publish':'discord:announce','announcement.refresh':'discord:announce','announcement.reping':'discord:announce','announcement.repost':'discord:announce','timeout.release':'discord:timeout_release'};
 export function authorizeCommand(p:ApiPrincipal,kind:string) {
   const permission=commandPermissions[kind]; if(!permission) fail(422,'Unsupported Discord action.'); demand(p,permission);
@@ -43,7 +43,7 @@ export function commands(request:Request,method:'GET'|'POST') {
       const page=pageResult(rows,limit);return apiSuccess(page.data.map(r=>commandDto(r)),{meta:page.meta});
     }
     query(request); const b=await body(request,['requestKey','kind','payload']);
-    if(!['menu.publish','welcome.test','sync.all'].includes(String(b.kind))||!record(b.payload)) fail(422,'Unsupported action or payload.');
+    if(!oneOfStrings(b.kind, ['menu.publish','welcome.test','sync.all'])||!record(b.payload)) fail(422,'Unsupported action or payload.');
     authorizeCommand(p,String(b.kind));
     const payload=b.payload as Record<string,unknown>;
     if(Object.keys(payload).some(k=>b.kind==='menu.publish'?k!=='menuId':true)) fail(422,'Unknown action payload field.');

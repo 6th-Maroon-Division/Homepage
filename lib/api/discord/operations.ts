@@ -3,7 +3,7 @@ import { apiSuccess } from '@/lib/api/response';
 import { writeApiAudit } from '@/lib/api/audit';
 import { hasApiPermission } from '@/lib/api/permissions';
 import { snowflake } from '@/lib/discord/config';
-import { body, botOnly, discordApi, fail, instant, int, integration, pagination, pageResult, query, transaction } from './shared';
+import { body, botOnly, discordApi, fail, oneOfStrings, instant, int, integration, pagination, pageResult, query, transaction } from './shared';
 
 const kinds = ['join.roles', 'welcome', 'menu.roles', 'rank.sync', 'nickname.sync'];
 const statuses = ['succeeded', 'failed', 'cancelled', 'skipped'];
@@ -28,7 +28,7 @@ export function operations(request: Request, method: 'GET' | 'POST') {
     botOnly(principal);
     query(request);
     const input = await body(request, ['eventId', 'guildId', 'configRevision', 'kind', 'status', 'attempts', 'memberId', 'channelId', 'roleId', 'menuId', 'errorCode', 'occurredAt'], 4096);
-    if (!identifier(input.eventId, 128) || !snowflake(input.guildId) || !int(input.configRevision, 1) || !kinds.includes(String(input.kind)) || !statuses.includes(String(input.status)) || !int(input.attempts, 1, input.kind === 'join.roles' ? 3 : 6)) fail(422, 'Invalid operation report.');
+    if (!identifier(input.eventId, 128) || !snowflake(input.guildId) || !int(input.configRevision, 1) || !oneOfStrings(input.kind, kinds) || !oneOfStrings(input.status, statuses) || !int(input.attempts, 1, input.kind === 'join.roles' ? 3 : 6)) fail(422, 'Invalid operation report.');
     for (const field of ['memberId', 'channelId', 'roleId']) {
       if (input[field] !== undefined && !snowflake(input[field])) fail(422, 'Invalid Discord resource identifier.');
     }

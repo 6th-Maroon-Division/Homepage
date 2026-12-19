@@ -5,7 +5,7 @@ import { apiSuccess } from '@/lib/api/response';
 import { writeApiAudit } from '@/lib/api/audit';
 import { hasApiPermission, parsePermissionGrants } from '@/lib/api/permissions';
 import { record, snowflake } from '@/lib/discord/config';
-import { body, botOnly, discordApi, fail, id, int, integration, json, pagination, pageResult, query, transaction } from './shared';
+import { body, botOnly, discordApi, fail, oneOfStrings, id, int, integration, json, pagination, pageResult, query, transaction } from './shared';
 import { enqueue } from './commands';
 
 const lifetime = 15 * 60 * 1000;
@@ -55,7 +55,7 @@ export function bulkRoles(request: Request, method: 'GET' | 'POST') {
     if (principal.kind !== 'user') return fail(403, 'Bulk changes require a website administrator review.');
     query(request);
     const input = await body(request, ['requestKey', 'action', 'roleId']);
-    if (!requestKeyValid(input.requestKey) || !['apply_defaults', 'remove_menu_role'].includes(String(input.action)) || (input.action === 'remove_menu_role' ? !snowflake(input.roleId) : input.roleId !== undefined)) fail(422, 'Choose current default roles or a previously configured menu role.');
+    if (!requestKeyValid(input.requestKey) || !oneOfStrings(input.action, ['apply_defaults', 'remove_menu_role']) || (input.action === 'remove_menu_role' ? !snowflake(input.roleId) : input.roleId !== undefined)) fail(422, 'Choose current default roles or a previously configured menu role.');
     const result = await transaction(async tx => {
       const existing = await tx.discordBulkRoleAction.findUnique({ where: { requestKey: String(input.requestKey) } });
       if (existing) {
@@ -158,7 +158,7 @@ export function bulkRoleTargets(request: Request, value: string, outcomes: boole
       if (!page) return fail(404, 'Snapshot page not found.');
       const members = page.memberIds as string[];
       if (outcomes) {
-        if (!Array.isArray(input.outcomes) || input.outcomes.length !== members.length || input.outcomes.some(entry => !record(entry) || Object.keys(entry).some(key => !['memberId', 'status', 'errorCode'].includes(key)) || !members.includes(String(entry.memberId)) || !['applied', 'skipped', 'failed'].includes(String(entry.status)) || (entry.status === 'failed' ? !errorValid(entry.errorCode) : entry.errorCode !== undefined)) || new Set(input.outcomes.map(entry => entry.memberId)).size !== members.length) fail(422, 'Report exactly one bounded outcome for every reviewed member.');
+        if (!Array.isArray(input.outcomes) || input.outcomes.length !== members.length || input.outcomes.some(entry => !record(entry) || Object.keys(entry).some(key => !['memberId', 'status', 'errorCode'].includes(key)) || !oneOfStrings(entry.memberId, members) || !oneOfStrings(entry.status, ['applied', 'skipped', 'failed']) || (entry.status === 'failed' ? !errorValid(entry.errorCode) : entry.errorCode !== undefined)) || new Set(input.outcomes.map(entry => entry.memberId)).size !== members.length) fail(422, 'Report exactly one bounded outcome for every reviewed member.');
         if (page.outcomes !== null) {
           if (!isDeepStrictEqual(page.outcomes, input.outcomes)) fail(409, 'Page outcomes already recorded.');
           return page;

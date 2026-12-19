@@ -4,7 +4,7 @@ import { apiSuccess } from '@/lib/api/response';
 import { hasApiPermission } from '@/lib/api/permissions';
 import { writeApiAudit } from '@/lib/api/audit';
 import { parseSettings, parseRetention, record, snowflake } from '@/lib/discord/config';
-import { anyDiscord, body, botOnly, discordApi, fail, integration, instant, int, json, query, text, transaction } from './shared';
+import { anyDiscord, body, botOnly, discordApi, fail, oneOfStrings, integration, instant, int, json, query, text, transaction } from './shared';
 export function configuration(request:Request, method:'GET'|'PUT'|'PATCH') {
   return discordApi(request,method==='PUT'?'discord:configure':method==='PATCH'?'discord:evidence_retention':undefined,async(p,c)=>{
     query(request); anyDiscord(p);
@@ -59,7 +59,7 @@ export function heartbeat(request:Request) {
   return discordApi(request,undefined,async(p)=>{
     botOnly(p); query(request);
     const b=await body(request,['guildId','appliedRevision','botVersion','health','metadata','metadataObservedAt','diagnostics']);
-    if(!snowflake(b.guildId)||!int(b.appliedRevision)||!text(b.botVersion,100)||!['healthy','degraded','configuration_failed'].includes(String(b.health))) fail(422,'Invalid heartbeat.');
+    if(!snowflake(b.guildId)||!int(b.appliedRevision)||!text(b.botVersion,100)||!oneOfStrings(b.health, ['healthy','degraded','configuration_failed'])) fail(422,'Invalid heartbeat.');
     if(b.metadata!==undefined) {
       if(!record(b.metadata)||Object.keys(b.metadata).some(k=>!['roles','channels'].includes(k))) fail(422,'Invalid server metadata.');
       for(const key of ['roles','channels']) {

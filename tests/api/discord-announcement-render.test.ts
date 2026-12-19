@@ -106,6 +106,8 @@ describe('automatic announcement rendering', () => {
 describe('explicit missing-message recovery', () => {
   const input = { requestKey: 'repost-one', action: 'repost', channelId, mention: 'none', missionText: 'Mission!' };
   it('only queues no-ping reposts for confirmed missing messages', async () => {
+    expect((await publish(request({ ...input, action: ['repost'] }), context())).status).toBe(422);
+    expect(mocks.db.discordCommand.create).not.toHaveBeenCalled();
     expect((await publish(request(input), context())).status).toBe(409);
     announcement.missingAt = new Date();
     expect((await publish(request({ ...input, mention: 'everyone' }), context())).status).toBe(422);

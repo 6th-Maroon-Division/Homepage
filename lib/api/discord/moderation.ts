@@ -5,7 +5,7 @@ import { apiSuccess } from '@/lib/api/response';
 import { writeApiAudit } from '@/lib/api/audit';
 import { hasApiPermission } from '@/lib/api/permissions';
 import { classifyMember, defaultSettings, record, snowflake } from '@/lib/discord/config';
-import { body, botOnly, discordApi, fail, id, instant, int, integration, json, pagination, pageResult, query, text, transaction } from './shared';
+import { body, botOnly, discordApi, fail, oneOfStrings, id, instant, int, integration, json, pagination, pageResult, query, text, transaction } from './shared';
 import { enqueue, commandDto } from './commands';
 /** Execution credentials are bot-only; moderation readers see the durable fence. */
 export function caseDto(row:DiscordModerationCase) {
@@ -38,9 +38,9 @@ export function cases(request:Request,method:'GET'|'POST') {
 export function caseUpdate(request:Request,value:string) {
   return discordApi(request,undefined,async(p,c)=>{
     botOnly(p);query(request);const caseId=id(value);const b=await body(request,['status','cleanup','appliedAt','timeoutUntil','executionToken']);
-    if(b.status!==undefined&&!['applied','failed'].includes(String(b.status)))fail(422,'Status must be applied or failed.');
+    if(b.status!==undefined&&!oneOfStrings(b.status, ['applied','failed']))fail(422,'Status must be applied or failed.');
     if(b.status===undefined&&(b.cleanup===undefined||b.appliedAt!==undefined||b.timeoutUntil!==undefined))fail(422,'A cleanup-only update requires cleanup and cannot change punishment timestamps.');
-    if(b.cleanup!==undefined&&(!record(b.cleanup)||Object.keys(b.cleanup).some(k=>!['scanned','deleted','failed','evidenceFailed','messages'].includes(k))||Object.entries(b.cleanup).some(([k,v])=>k==='messages'?(!Array.isArray(v)||v.length>500||v.some(m=>!record(m)||Object.keys(m).some(f=>!['messageId','status','errorCode'].includes(f))||!snowflake(m.messageId)||!['captured','deleted','inaccessible','failed'].includes(String(m.status))||m.errorCode!==undefined&&(!text(m.errorCode,80)||!/^[-a-z_0-9]+$/.test(String(m.errorCode))))):!int(v))))fail(422,'Cleanup contains non-negative counts only.');
+    if(b.cleanup!==undefined&&(!record(b.cleanup)||Object.keys(b.cleanup).some(k=>!['scanned','deleted','failed','evidenceFailed','messages'].includes(k))||Object.entries(b.cleanup).some(([k,v])=>k==='messages'?(!Array.isArray(v)||v.length>500||v.some(m=>!record(m)||Object.keys(m).some(f=>!['messageId','status','errorCode'].includes(f))||!snowflake(m.messageId)||!oneOfStrings(m.status, ['captured','deleted','inaccessible','failed'])||m.errorCode!==undefined&&(!text(m.errorCode,80)||!/^[-a-z_0-9]+$/.test(String(m.errorCode))))):!int(v))))fail(422,'Cleanup contains non-negative counts only.');
     const result=await transaction(async tx=>{
       const mc=await tx.discordModerationCase.findUnique({where:{id:caseId}});if(!mc)fail(404,'Case not found.');
       if(mc!.action==='exempt'||b.status!==undefined&&mc!.releasedAt)fail(409,'This case cannot be punished.');

@@ -5,14 +5,14 @@ import { randomUUID } from 'node:crypto';
 import { apiSuccess } from '@/lib/api/response';
 import { classifyMember, record, snowflake } from '@/lib/discord/config';
 import { writeApiAudit } from '@/lib/api/audit';
-import { body, botOnly, discordApi, fail, id, int, integration, json, query, transaction } from './shared';
+import { body, botOnly, discordApi, fail, oneOfStrings, id, int, integration, json, query, transaction } from './shared';
 
 /** Reservations do not expire: lease expiry cannot prove a Discord write stopped. */
 export function execution(request: Request, value: string) {
   return discordApi(request, undefined, async (p, audit) => {
     botOnly(p); query(request); const caseId=id(value);
     const b=await body(request,['action','requestKey','version','configRevision','roleIds','token','commandId','claimToken','generation']);
-    if(!['reserve','settle','release'].includes(String(b.action)))fail(422,'Unknown execution action.');
+    if(!oneOfStrings(b.action, ['reserve','settle','release']))fail(422,'Unknown execution action.');
     const result=await transaction(async tx=>{
       const mc=await tx.discordModerationCase.findUnique({where:{id:caseId}});
       if(!mc)return fail(404,'Case not found.');

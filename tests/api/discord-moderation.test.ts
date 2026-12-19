@@ -252,6 +252,8 @@ describe('moderation validation and delivery outcomes', () => {
     expect((await intake(req('POST', trigger, true))).status).toBe(409);
   });
   it('validates cleanup receipts and status', async () => {
+    expect((await updateCase(req('PATCH', {status: ['applied']}, true),ctx())).status).toBe(422);
+    expect(mocks.db.discordModerationCase.update).not.toHaveBeenCalled();
     expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status: 'invalid' }, true),ctx())).status).toBe(422);
     for (const cleanup of [null,{other:1},{scanned:-1},{messages:'bad'},{messages:[null]},{messages:[{messageId:triggerId,status:'deleted',extra:1}]},{messages:[{messageId:'bad',status:'deleted'}]},{messages:[{messageId:triggerId,status:'bad'}]},{messages:[{messageId:triggerId,status:'failed',errorCode:4}]},{messages:[{messageId:triggerId,status:'failed',errorCode:'BAD!'}]}]) {
       expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status:'applied',cleanup},true),ctx())).status).toBe(422);

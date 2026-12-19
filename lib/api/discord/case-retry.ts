@@ -1,13 +1,13 @@
 import { apiSuccess } from '@/lib/api/response';
 import { record } from '@/lib/discord/config';
 import { commandDto, enqueue } from './commands';
-import { body, demand, discordApi, fail, id, int, integration, query, transaction } from './shared';
+import { body, demand, discordApi, fail, oneOfStrings, id, int, integration, query, transaction } from './shared';
 
 export function retryCase(request:Request,value:string) {
   return discordApi(request,'discord:retry',async(p,audit)=>{
     demand(p,'discord:configure'); if(p.kind!=='user')return fail(403,'A staff session must review moderation retries.'); query(request);
     const caseId=id(value),b=await body(request,['requestKey','action','version']);
-    if(!['punishment','cleanup'].includes(String(b.action))||!int(b.version,1))return fail(422,'Select punishment or cleanup and the reviewed case version.');
+    if(!oneOfStrings(b.action, ['punishment','cleanup'])||!int(b.version,1))return fail(422,'Select punishment or cleanup and the reviewed case version.');
     const result=await transaction(async tx=>{
       const mc=await tx.discordModerationCase.findUnique({where:{id:caseId}});
       if(!mc)return fail(404,'Case not found.');
