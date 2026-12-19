@@ -36,6 +36,14 @@ present its live command claim to the execution endpoint using `action: release`
 The endpoint refuses while any timeout reservation for that member is unresolved. Successful
 command completion checks the same fence before recording `releasedAt`.
 
+The expiry calculated at intake is an estimate. A delayed dispatch may leave a
+timeout active beyond that estimate. Staff can still queue a release while a
+reservation is unresolved or retry an unconfirmed release. The worker must
+first reconcile any outstanding write using its original token and timestamps.
+If the applied report was lost, the bot checks Discord against the saved expiry
+and resubmits the report without reapplying the timeout. If the release command
+has already failed, request release again after the reservation settles.
+
 Reservations do not expire. A stalled or unprovable request deliberately blocks
 release and reviewed punishment retries. The moderation page shows that state.
 Do not clear reservations, delete recovery state, rotate the owning API credential

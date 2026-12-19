@@ -96,3 +96,29 @@ test('release fences sibling timeouts and waits for every unresolved member rese
   const delayed = await fixture(subject,older.occurredAt);
   expect((await execute(req(reserve),ctx(delayed.id))).status).toBe(409);
 });
+
+test('delayed timeout with a lost report can be fenced past its estimated expiry and reconciled', async () => {
+  const subject = '970000000000000017';
+  const original = await fixture(subject, new Date(Date.now() - 26 * 3600000));
+  const pending = await fixture(subject);
+  await prisma.discordModerationCase.update({
+    where: {id:original.id}, data: {timeoutUntil:new Date(Date.now() - 2 * 3600000)},
+  });
+  const result = await execute(req(reserve),ctx(original.id));
+  expect(result.status).toBe(200);
+  const token = (await result.json()).data.token;
+  const appliedAt = new Date(Date.now() - 3600000);
+  const timeoutUntil = new Date(appliedAt.getTime() + 24 * 3600000);
+  const claim = await runningRelease(original.id);
+  const prepare = () => execute(req({action:'release',...claim}),ctx(original.id));
+  expect((await execute(req(reserve),ctx(pending.id))).status).toBe(409);
+  expect((await prepare()).status).toBe(409);
+  expect((await (await execute(req(reserve),ctx(original.id))).json()).data).toMatchObject({replay:true,settled:false});
+  const receipt = {status:'applied',executionToken:token,appliedAt,timeoutUntil};
+  expect((await report(req(receipt),ctx(original.id))).status).toBe(200);
+  expect((await report(req(receipt),ctx(original.id))).status).toBe(200);
+  expect((await prepare()).status).toBe(200);
+  const finish = {claimToken:claim.claimToken,generation:claim.generation,success:true,result:{}};
+  expect((await complete(req(finish),ctx(claim.commandId))).status).toBe(200);
+  expect(await prisma.discordModerationCase.count({where:{memberId:subject,status:'released'}})).toBe(2);
+});

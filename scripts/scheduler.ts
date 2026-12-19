@@ -10,8 +10,7 @@ async function main() {
   loadEnvConfig(process.cwd(), process.env.NODE_ENV !== 'production');
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
   const { prisma } = await import('../lib/prisma');
-  const { discoverJobs, runNextJob } = await import('../lib/scheduler/worker');
-  const { maintainDiscordEvidence } = await import('../lib/discord/evidence-maintenance');
+  const { runSchedulerTick } = await import('../lib/scheduler/tick');
   let stopping = false;
   let wake: (() => void) | undefined;
   const stop = () => { stopping = true; wake?.(); };
@@ -19,14 +18,8 @@ async function main() {
   process.once('SIGTERM', stop);
   try {
     do {
-      try {
-        await discoverJobs();
-        await maintainDiscordEvidence();
-        for (let count = 0; count < 100 && !stopping; count++) if (!await runNextJob()) break;
-      } catch {
-        console.error(JSON.stringify({ event: 'scheduler.tick_failed', timestamp: new Date().toISOString() }));
-        if (args.includes('--once')) process.exitCode = 1;
-      }
+      const succeeded = await runSchedulerTick(() => stopping);
+      if (!succeeded && args.includes('--once')) process.exitCode = 1;
       if (args.includes('--once') || stopping) break;
       await new Promise<void>(resolve => {
         const timer = setTimeout(() => { wake = undefined; resolve(); }, 30000);

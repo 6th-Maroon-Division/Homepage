@@ -66,7 +66,13 @@ export function release(request:Request,value:string) {
     if(b.reason!==undefined&&(!text(b.reason,500)||!String(b.reason).trim())) fail(422,'Use a nonempty release reason of at most 500 characters.');
     const result=await transaction(async tx=>{
       const mc=await tx.discordModerationCase.findUnique({where:{id:caseId}});if(!mc)fail(404,'Case not found.');
-      if(mc!.action!=='timeout'||mc!.releasedAt||!mc!.timeoutUntil||mc!.timeoutUntil<=new Date())fail(409,'No active timeout to release.');
+      // Intake predicts expiry before dispatch. A delayed write can still be active
+      // after that estimate. Queue the fence, but require reconciliation before clearing.
+      const unresolved = record(mc!.execution) && mc!.execution.phase === 'reserved';
+      if (mc!.action !== 'timeout' || mc!.releasedAt || !mc!.timeoutUntil ||
+          (mc!.timeoutUntil <= new Date() && !unresolved && !mc!.releaseRequestedAt)) {
+        fail(409,'No active timeout to release.');
+      }
       const pending=await tx.discordCommand.findFirst({where:{kind:'timeout.release',status:{in:['pending','running']},payload:{path:['caseId'],equals:caseId}}});
       if(pending&&pending.requestKey!==b.requestKey)fail(409,'Release is already pending.');
       const command=await enqueue(tx,p,c,b.requestKey,'timeout.release',{caseId,memberId:mc!.memberId,guildId:mc!.guildId,...(b.reason!==undefined?{reason:b.reason}:{})});

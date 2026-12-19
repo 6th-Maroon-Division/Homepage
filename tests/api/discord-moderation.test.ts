@@ -280,7 +280,7 @@ describe('moderation validation and delivery outcomes', () => {
     expect((await release(req('POST',{requestKey:'release-other'}),ctx())).status).toBe(409);
     expect((await release(req('POST',{requestKey:'release-one'}),ctx())).status).toBe(202);
     for(const timeoutUntil of [null,new Date(0)]) {
-      mocks.db.discordModerationCase.findUnique.mockResolvedValue({...mc,timeoutUntil});
+      mocks.db.discordModerationCase.findUnique.mockResolvedValue({...mc,execution:null,timeoutUntil});
       expect((await release(req('POST',{requestKey:'release-one'}),ctx())).status).toBe(409);
     }
   });
