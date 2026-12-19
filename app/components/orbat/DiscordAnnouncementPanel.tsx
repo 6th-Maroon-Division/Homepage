@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from '@/lib/api/client';
 
 type AnnouncementData = {
@@ -18,22 +18,30 @@ export default function DiscordAnnouncementPanel({ orbatId, name }: { orbatId: n
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const endpoint = `/api/discord/announcements/${orbatId}`;
-  const load = useCallback(async (initialize = false) => {
+  const initializedFor = useRef<string | null>(null);
+  const latestLoad = useRef(0);
+  const load = useCallback(async () => {
+    const request = ++latestLoad.current;
     try {
       const result = await apiRequest<AnnouncementData>(endpoint, { cache: 'no-store' });
+      if (request !== latestLoad.current) return;
       setData(result.data);
-      if (initialize) {
+      // Only seed the draft once per operation, even if initial requests overlap.
+      if (initializedFor.current !== endpoint) {
+        initializedFor.current = endpoint;
         setChannelId(result.data.announcement?.channelId || result.data.config.announcementChannelId);
         setMention(result.data.announcement?.mention || 'none');
         setMissionText(result.data.announcement?.missionText ?? result.data.config.announcementTemplate.replaceAll('{orbat}', name));
       }
       setError('');
-    } catch (e) { setError(e instanceof Error ? e.message : 'Unable to load announcement.'); }
+    } catch (e) {
+      if (request === latestLoad.current) setError(e instanceof Error ? e.message : 'Unable to load announcement.');
+    }
   }, [endpoint, name]);
   useEffect(() => {
     // State is updated only after the asynchronous API request completes.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load(true);
+    void load();
     const timer = setInterval(() => { void load(); }, 15000);
     return () => clearInterval(timer);
   }, [load]);
@@ -61,7 +69,7 @@ export default function DiscordAnnouncementPanel({ orbatId, name }: { orbatId: n
       <h2 id="discord-announcement-title" className="text-xl font-semibold">Discord announcement</h2>
       {error && <p role="alert" className="text-red-300">{error}</p>}
       {notice && <p role="status" className="text-green-300">{notice}</p>}
-      {!data ? <button className={buttonClass} onClick={() => void load(true)}>Load announcement settings</button> : <>
+      {!data ? <button className={buttonClass} onClick={() => void load()}>Load announcement settings</button> : <>
         {!data.config.announcementsEnabled && <p>Mission announcements are disabled. Enable them in the Discord configuration first.</p>}
         {missing && <p role="alert" className="rounded border border-amber-500 p-3">The bot reported that the Discord message is missing. Repost it explicitly to resume roster updates. Reposting will not ping members.</p>}
         {data.announcement?.lastRenderedAt && <p className="text-sm text-slate-300">The bot has confirmed an automatic roster update.</p>}
