@@ -68,7 +68,7 @@ async function access(db: DB, userId: number, slot: Slot) {
 }
 function signupDto(row: { id: number; slotId: number; userId: number; createdAt: Date }, orbatId: number) { return { id: row.id, slotId: row.slotId, userId: row.userId, orbatId, createdAt: row.createdAt.toISOString() }; }
 function notify(principal: ApiPrincipal, audit: ApiAuditContext, orbatId: number, type: 'signup.created' | 'signup.moved' | 'signup.deleted', payload: Record<string, unknown>) { try { publishOrbatEvent({ type, orbatId, actorUserId: principal.kind === 'user' ? principal.userId : null, payload }); } catch { console.error('Signup notification failed', { correlationId: audit.correlationId, timestamp: new Date().toISOString() }); } }
-export async function mutateSignup(request: Request, principal: ApiPrincipal, audit: ApiAuditContext, method: 'POST' | 'PATCH' | 'DELETE', id?: number, allowMemberMove = false) {
+export async function mutateSignup(request: Request, principal: ApiPrincipal, audit: ApiAuditContext, method: 'POST' | 'PATCH' | 'DELETE', id?: number, memberOrbatId?: number) {
   query(request, []);
   const body = method === 'DELETE' ? {} : object(await readJsonBody(request), method === 'POST' ? ['slotId', 'userId', 'qualificationTrainingId'] : ['slotId', 'overrideRequirements', 'qualificationTrainingId']);
   if (method !== 'DELETE' && !numeric(body.slotId)) fail(422, 'validation_failed', 'slotId must be a numeric positive 32-bit ID.');
@@ -76,7 +76,7 @@ export async function mutateSignup(request: Request, principal: ApiPrincipal, au
   if (body.overrideRequirements !== undefined && typeof body.overrideRequirements !== 'boolean') fail(422, 'validation_failed', 'overrideRequirements must be boolean.');
   if (body.qualificationTrainingId !== undefined && !numeric(body.qualificationTrainingId)) fail(422, 'validation_failed', 'qualificationTrainingId must be a numeric ID.');
   if (body.qualificationTrainingId !== undefined && body.overrideRequirements === true) fail(422, 'validation_failed', 'Qualification assignment cannot override requirements.');
-  if (method === 'PATCH' && !allowMemberMove && body.qualificationTrainingId === undefined && !hasApiPermission(principal.permissions, 'orbat:edit')) fail(403, 'forbidden', 'Moving signups requires orbat:edit.');
+  if (method === 'PATCH' && memberOrbatId === undefined && body.qualificationTrainingId === undefined && !hasApiPermission(principal.permissions, 'orbat:edit')) fail(403, 'forbidden', 'Moving signups requires orbat:edit.');
   const key = request.headers.get('idempotency-key');
   if (key !== null && (!key.trim() || key.length > 200)) fail(400, 'invalid_request', 'Idempotency-Key must contain 1–200 characters.');
   const receiptKey = key === null ? null : createHash('sha256').update(`${principal.kind}:${principal.kind === 'user' ? principal.userId : principal.tokenId}:${key}`).digest('hex');
@@ -86,7 +86,12 @@ export async function mutateSignup(request: Request, principal: ApiPrincipal, au
       const receipt = await tx.botIdempotencyReceipt.findUnique({ where: { idempotencyKey: receiptKey } });
       if (receipt && receipt.expiresAt > new Date()) {
         if (receipt.requestHash !== hash || receipt.operation !== `canonical.signup.${method}`) fail(409, 'idempotency_conflict', 'Idempotency key was used for a different request.');
-        const saved = receipt.responseBody as { data: Prisma.JsonValue; meta: { warnings: string[] }; targetUserId: number };
+        const saved = receipt.responseBody as { data: Prisma.JsonValue; meta: { warnings: string[] }; targetUserId: number; orbatId?: number };
+        if (memberOrbatId !== undefined) {
+          // Existing create/move receipts have the operation in the response DTO.
+          const savedOrbatId = (saved.data as { orbatId: number } | null)?.orbatId ?? saved.orbatId;
+          if (savedOrbatId !== memberOrbatId) fail(409, 'idempotency_conflict', 'This receipt does not match the requested operation.');
+        }
         if (body.qualificationTrainingId !== undefined) await qualificationTarget(principal, saved.targetUserId, body.qualificationTrainingId as number, body.slotId as number, tx); else await target(principal, saved.targetUserId, tx);
         return { data: saved.data, meta: saved.meta, status: receipt.responseStatus, replay: true, orbatId: 0, payload: {} };
       }
@@ -94,9 +99,15 @@ export async function mutateSignup(request: Request, principal: ApiPrincipal, au
     }
     const old = method === 'POST' ? null : await tx.signup.findUnique({ where: { id }, include: { slot: { select: { orbatId: true } }, attendance: { select: { id: true, sessions: { select: { id: true } }, logs: { select: { id: true } } } } } });
     if (method !== 'POST' && !old) fail(404, 'not_found', 'Signup not found.');
+    if (memberOrbatId !== undefined && old && (old.slot.orbatId !== memberOrbatId || principal.kind !== 'user' || old.userId !== principal.userId)) {
+      fail(403, 'forbidden', 'This signup does not belong to the invoking member and operation.');
+    }
     const userId = body.qualificationTrainingId !== undefined ? await qualificationTarget(principal, old?.userId ?? body.userId, body.qualificationTrainingId as number, body.slotId as number, tx) : await target(principal, old?.userId ?? body.userId, tx);
     const slotId = method === 'DELETE' ? old!.slotId : body.slotId as number;
     const slot = await tx.slot.findUnique({ where: { id: slotId }, include: slotInclude });
+    if (memberOrbatId !== undefined && slot?.orbatId !== memberOrbatId) {
+      fail(422, 'validation_failed', 'The selected slot does not belong to this operation.');
+    }
     if (!slot) fail(404, 'not_found', 'Slot not found.');
     if (old && old.slot.orbatId !== slot.orbatId) fail(409, 'conflict', 'Signups cannot move between operations.');
     const warnings: string[] = [];
@@ -126,7 +137,7 @@ export async function mutateSignup(request: Request, principal: ApiPrincipal, au
     await appendBotEvent({ type: 'orbat.signup_changed', aggregate: 'orbat', aggregateId: slot.orbatId, payload }, tx);
     await writeApiAudit(tx, audit, { action: method === 'POST' ? 'signup.created' : method === 'PATCH' ? 'signup.moved' : 'signup.deleted', resource: 'signup', resourceId: String(signupId), targetUserIds: [userId], outcome: 'success', before: old ? { id: old.id, slotId: old.slotId, attendanceId: old.attendance?.id ?? null, attendanceSessionIds: old.attendance?.sessions.map(session => session.id) ?? [], attendanceLogIds: old.attendance?.logs.map(log => log.id) ?? [] } : {}, after: row ? { id: row.id, slotId: row.slotId, overrideRequirements: body.overrideRequirements === true, qualificationTrainingId: (body.qualificationTrainingId as number | undefined) ?? null } : { deleted: true } });
     const data = row ? signupDto(row, slot.orbatId) : null; const meta = { warnings }; const status = method === 'POST' ? 201 : 200;
-    if (receiptKey) await tx.botIdempotencyReceipt.create({ data: { idempotencyKey: receiptKey, operation: `canonical.signup.${method}`, requestHash: hash, responseStatus: status, responseBody: { data, meta, targetUserId: userId }, expiresAt: new Date(Date.now() + 86400000) } });
+    if (receiptKey) await tx.botIdempotencyReceipt.create({ data: { idempotencyKey: receiptKey, operation: `canonical.signup.${method}`, requestHash: hash, responseStatus: status, responseBody: { data, meta, targetUserId: userId, orbatId: slot.orbatId }, expiresAt: new Date(Date.now() + 86400000) } });
     return { data, meta, status, replay: false, orbatId: slot.orbatId, payload };
   }, { isolationLevel: 'Serializable' });
   if (!result.replay) {

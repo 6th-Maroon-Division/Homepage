@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PermissionKey } from '@/lib/permissions';
 const mocks = vi.hoisted(() => {
   const model = () => ({ create: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), upsert: vi.fn(), update: vi.fn(), updateMany: vi.fn() });
-  return { session: vi.fn(), audit: vi.fn(), db: { botEvent: { create: vi.fn(), deleteMany: vi.fn() }, $transaction: vi.fn(), user: model(), botToken: model(), discordIntegration: model(), discordConfigurationRevision: model(), discordEvidence: model(), rankDiscordRole: model() } };
+  return { session: vi.fn(), audit: vi.fn(), db: { botEvent: { create: vi.fn(), deleteMany: vi.fn() }, $transaction: vi.fn(), $executeRaw: vi.fn(), user: model(), botToken: model(), discordIntegration: model(), discordConfigurationRevision: model(), discordEvidence: model(), rankDiscordRole: model() } };
 });
 vi.mock('@/lib/prisma', () => ({ prisma: mocks.db }));
 vi.mock('next-auth', () => ({ getServerSession: mocks.session }));
@@ -148,19 +148,18 @@ describe('Discord retention policy route', () => {
   it('shortens policy for new evidence without changing existing records', async () => {
     grant('discord:evidence_retention'); mocks.db.discordIntegration.findUnique.mockResolvedValue(stored(30));
     expect((await PATCH(req('retention', 'PATCH', { revision: 4, retention: { mode: 'days', days: 7 } }))).status).toBe(200);
+    expect(mocks.db.$executeRaw).not.toHaveBeenCalled();
     expect(mocks.db.discordEvidence.findMany).not.toHaveBeenCalled();
     expect(mocks.db.discordEvidence.updateMany).not.toHaveBeenCalled();
     expect(mocks.db.discordEvidence.update).not.toHaveBeenCalled();
   });
   it('extends existing finite evidence without shortening longer individual retention', async () => {
     grant('discord:evidence_retention');
-    const capturedAt = new Date('2026-01-01T00:00:00Z');
-    mocks.db.discordEvidence.findMany.mockResolvedValueOnce([{ id: 1, capturedAt, expiresAt: new Date('2026-01-08T00:00:00Z') }, { id: 2, capturedAt, expiresAt: new Date('2026-03-01T00:00:00Z') }]).mockResolvedValueOnce([]);
     expect((await PATCH(req('retention', 'PATCH', { revision: 4, retention: { mode: 'days', days: 14 } }))).status).toBe(200);
-    expect(mocks.db.discordEvidence.update).toHaveBeenCalledTimes(1);
-    expect(mocks.db.discordEvidence.findMany.mock.calls[0][0].select).toEqual({id:true,capturedAt:true,expiresAt:true});
-    expect(mocks.db.discordEvidence.update).toHaveBeenCalledWith({ select:{id:true}, where: { id: 1 }, data: { expiresAt: new Date('2026-01-15T00:00:00Z'), version: { increment: 1 } } });
-    expect(mocks.db.discordEvidence.findMany.mock.calls[1][0].where.id).toEqual({ gt: 2 });
+    expect(mocks.db.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(mocks.db.$executeRaw.mock.calls[0].slice(1)).toEqual([14, 14]);
+    expect(mocks.db.discordEvidence.findMany).not.toHaveBeenCalled();
+    expect(mocks.db.discordEvidence.update).not.toHaveBeenCalled();
   });
   it('marks existing active evidence indefinite without resurrecting deleted records', async () => {
     grant('discord:evidence_retention');

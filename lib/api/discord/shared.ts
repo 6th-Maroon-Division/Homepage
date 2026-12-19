@@ -27,7 +27,16 @@ export async function body(request: Request, allowed: string[], max = 100000) {
 }
 export function int(v: unknown, min=0, max=2147483647): v is number { return typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max; }
 export function text(v: unknown, max=2000): v is string { return typeof v === 'string' && v.length <= max; }
-export function instant(v: unknown): Date { if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(v) || !Number.isFinite(Date.parse(v))) fail(422, 'Use an ISO timestamp with timezone.'); return new Date(v as string); }
+export function instant(value: unknown): Date {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value))) {
+    return fail(422, 'Use an ISO timestamp with timezone.');
+  }
+  // Check the written calendar date before applying the offset. Date.parse
+  // normalizes e.g. February 30, and valid offsets can cross UTC midnight.
+  const day = value.slice(0, 10);
+  if (new Date(day).toISOString().slice(0, 10) !== day) return fail(422, 'Use a valid calendar date.');
+  return new Date(value);
+}
 export function decode(value: unknown): {settings: DiscordSettings; retention: Retention} {
   const v = record(value) ? value : {};
   return { settings: record(v.settings) ? { ...defaultSettings(), ...v.settings } as DiscordSettings : defaultSettings(), retention: record(v.retention) ? v.retention as Retention : DEFAULT_RETENTION };

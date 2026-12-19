@@ -90,9 +90,9 @@ describe('Discord member endpoints: transport identity and account resolution', 
 describe('Discord signup domain delegation', () => {
   it('passes the linked member with no admin privileges and preserves the interaction key', async () => {
     expect((await signup(req('POST', { slotId: 6 }), params())).status).toBe(200);
-    const [request, principal, , method, signupId, allowMove] = mocks.signup.mock.lastCall!;
+    const [request, principal, , method, signupId, memberOrbatId] = mocks.signup.mock.lastCall!;
     expect(principal).toEqual(actor);
-    expect(method).toBe('POST'); expect(signupId).toBeUndefined(); expect(allowMove).toBe(true);
+    expect(method).toBe('POST'); expect(signupId).toBeUndefined(); expect(memberOrbatId).toBe(8);
     expect(request.headers.get('Idempotency-Key')).toBe('discord-interaction-123');
     expect(await request.json()).toEqual({ slotId: 6 });
   });
@@ -102,25 +102,19 @@ describe('Discord signup domain delegation', () => {
     expect(response.status).toBe(403);
     expect((await response.json()).error.code).toBe('training_required');
   });
-  it('does not accept a caller-selected user or another member’s signup', async () => {
+  it('does not accept a caller-selected user', async () => {
     expect((await signup(req('POST', { slotId: 6, userId: 99 }), params())).status).toBe(422);
-    mocks.db.signup.findUnique.mockResolvedValue({ userId: 99, slot: { orbatId: 8 } });
-    expect((await move(req('PATCH', { slotId: 6, signupId: 99 }), params())).status).toBe(403);
-    expect(mocks.signup).not.toHaveBeenCalled();
-  });
-  it('rejects a slot belonging to a different operation', async () => {
-    mocks.db.slot.findUnique.mockResolvedValue({ orbatId: 9 });
-    expect((await signup(req('POST', { slotId: 6 }), params())).status).toBe(422);
     expect(mocks.signup).not.toHaveBeenCalled();
   });
   it('requires an interaction idempotency key before mutation', async () => {
     expect((await signup(req('POST', { slotId: 6 }, { key: null }), params())).status).toBe(422);
     expect(mocks.signup).not.toHaveBeenCalled();
   });
-  it.each([['PATCH', move], ['DELETE', cancel]] as const)('resolves only the linked member’s current signup for %s', async (method, call) => {
+  it.each([['PATCH', move], ['DELETE', cancel]] as const)('delegates %s with the linked member and operation before mutable lookups', async (method, call) => {
     expect((await call(req(method, method === 'DELETE' ? { signupId: 29 } : { signupId: 29, slotId: 6 }), params())).status).toBe(200);
-    expect(mocks.db.signup.findUnique).toHaveBeenCalledWith({ where: { id: 29 }, select: { userId: true, slot: { select: { orbatId: true } } } });
-    expect(mocks.signup.mock.lastCall!.slice(1)).toEqual([actor, expect.anything(), method, 29, true]);
+    expect(mocks.db.signup.findUnique).not.toHaveBeenCalled();
+    expect(mocks.db.slot.findUnique).not.toHaveBeenCalled();
+    expect(mocks.signup.mock.lastCall!.slice(1)).toEqual([actor, expect.anything(), method, 29, 8]);
   });
   it('passes a missing stable signup ID to canonical idempotency handling for cancellation retries', async () => {
     mocks.db.signup.findUnique.mockResolvedValue(null);
@@ -129,11 +123,6 @@ describe('Discord signup domain delegation', () => {
     expect(principal).toEqual(actor); expect(method).toBe('DELETE'); expect(signupId).toBe(29);
     expect(request.headers.get('Idempotency-Key')).toBe('discord-interaction-123');
     expect(await request.json()).toEqual({});
-  });
-  it('rejects a signup owned by the member in a different operation', async () => {
-    mocks.db.signup.findUnique.mockResolvedValue({ userId: 12, slot: { orbatId: 9 } });
-    expect((await cancel(req('DELETE', { signupId: 29 }), params())).status).toBe(403);
-    expect(mocks.signup).not.toHaveBeenCalled();
   });
   it('requires stable signup IDs for moves and cancellations', async () => {
     expect((await move(req('PATCH', { slotId: 6 }), params())).status).toBe(422);

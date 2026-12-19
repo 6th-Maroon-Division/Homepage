@@ -62,14 +62,10 @@ export function memberOrbat(request:Request,discordId:string,value:string,kind:'
       query(request);const b=await body(request,method==='POST'?['slotId']:method==='DELETE'?['signupId']:['slotId','signupId']);
       if(method!=='POST'&&!int(b.signupId,1))fail(422,'The existing signup ID is required for changes and cancellations.');
       if(method!=='DELETE'&&!int(b.slotId,1))fail(422,'A slot ID is required.');
-      if(method!=='DELETE') {
-        const slot=await prisma.slot.findUnique({where:{id:Number(b.slotId)},select:{orbatId:true}});if(slot?.orbatId!==orbatId)fail(422,'The selected slot does not belong to this operation.');
-      }
       if(!request.headers.get('Idempotency-Key'))fail(422,'An interaction Idempotency-Key is required.');
-      const current=method==='POST'?null:await prisma.signup.findUnique({where:{id:Number(b.signupId)},select:{userId:true,slot:{select:{orbatId:true}}}});
-      if(current&&(current.userId!==member.id||current.slot.orbatId!==orbatId))fail(403,'This signup does not belong to the invoking member and operation.');
+      // The signup transaction checks receipts before looking up mutable slots and signups.
       const domainRequest=new Request(request.url,{method,headers:request.headers,body:JSON.stringify(method==='DELETE'?{}:{slotId:b.slotId})});
-      return await mutateSignup(domainRequest,actor,c,method as 'POST'|'PATCH'|'DELETE',method==='POST'?undefined:Number(b.signupId),true);
+      return await mutateSignup(domainRequest,actor,c,method as 'POST'|'PATCH'|'DELETE',method==='POST'?undefined:Number(b.signupId),orbatId);
     }catch(error){return catchFailure(error);}
   });
 }

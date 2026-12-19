@@ -52,9 +52,13 @@ the actual interaction author; do not trust an arbitrary ID embedded in a button
 | Accept nickname base-name change | `PATCH /discord/members/{discordId}/name` |
 
 Signup POST accepts `{slotId}`; PATCH accepts `{signupId,slotId}`; DELETE accepts
-`{signupId}`. The stable signup ID permits receipt replay after cancellation and
-is verified against the linked member and operation. All signup
-mutations require a stable interaction `Idempotency-Key`. They enforce closed
+`{signupId}`. All signup mutations require a stable interaction `Idempotency-Key`.
+Within 24 hours, repeating the same request for the same linked member and
+operation returns its original result even after cancellation or slot removal.
+This receipt describes the original action. Read eligibility for current state.
+Reusing a key for another operation returns 409. Older cancellation receipts
+without an operation ID also return 409 because their scope cannot be verified.
+New requests check slot and signup ownership in the write transaction and enforce closed
 signup deadlines and prerequisites without administrative bypass. Availability
 uses the same fields described above without staff timing exceptions. Missing
 account linking returns an actionable 404. Disabled web feature switches reject

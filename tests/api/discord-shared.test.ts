@@ -13,7 +13,8 @@ test('malformed, oversized and unknown bodies reject before domain writes',async
 });
 test('IDs, timestamps and pagination reject ambiguous input',()=>{
   for(const value of ['0','-1','2147483648','no'])expect(()=>id(value)).toThrow();
-  for(const value of [null,'2026-01-01','2026-99-01T00:00:00Z'])expect(()=>instant(value)).toThrow();
+  for(const value of [null,'2026-01-01','2026-99-01T00:00:00Z','2026-02-29T04:30:00Z','2024-02-30T23:59:59-05:00','2026-04-31T12:00:00+02:00','2026-12-31T24:00:00Z','2026-12-31T22:90:00Z'])expect(()=>instant(value)).toThrow();
+  expect(instant('2024-02-29T23:59:59.1234567-02:00').toISOString()).toBe('2024-03-01T01:59:59.123Z');
   expect(instant('2026-09-20T00:00:00+02:00').toISOString()).toBe('2026-09-19T22:00:00.000Z');
   expect(()=>pagination(req('?limit=0'))).toThrow();
   expect(pageResult([{id:3},{id:2}],1)).toEqual({data:[{id:3}],meta:{limit:1,nextCursor:'3'}});

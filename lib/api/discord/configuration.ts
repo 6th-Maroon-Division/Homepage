@@ -36,16 +36,14 @@ export function configuration(request:Request, method:'GET'|'PUT'|'PATCH') {
       if(nextRetention) {
         if(retention.mode==='indefinite') await tx.discordEvidence.updateMany({where:{deletedAt:null,purgedAt:null},data:{indefinite:true,expiresAt:null,version:{increment:1}}});
         else if(old.retention.mode==='days' && retention.days!>old.retention.days!) {
-          let cursor=0;
-          for(;;) {
-            const items=await tx.discordEvidence.findMany({where:{id:{gt:cursor},deletedAt:null,purgedAt:null,indefinite:false},select:{id:true,capturedAt:true,expiresAt:true},orderBy:{id:'asc'},take:100});
-            if(!items.length) break;
-            for(const item of items) {
-              const expiresAt=new Date(item.capturedAt.getTime()+retention.days!*86400000);
-              if(item.expiresAt && expiresAt>item.expiresAt) await tx.discordEvidence.update({where:{id:item.id},select:{id:true},data:{expiresAt,version:{increment:1}}});
-            }
-            cursor=items.at(-1)!.id;
-          }
+          // Keep the new policy and every extension atomic without a round trip per row.
+          await tx.$executeRaw`
+            UPDATE "DiscordEvidence"
+            SET "expiresAt" = "capturedAt" + ${retention.days}::integer * INTERVAL '24 hours',
+                version = version + 1
+            WHERE "deletedAt" IS NULL AND "purgedAt" IS NULL AND NOT indefinite
+              AND "expiresAt" < "capturedAt" + ${retention.days}::integer * INTERVAL '24 hours'
+          `;
         }
       }
       await appendBotEvent({type:'discord.configuration.changed',aggregate:'discord',aggregateId:1,payload:{revision:result.revision}},tx);

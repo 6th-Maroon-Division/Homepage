@@ -85,13 +85,26 @@ test('evidence captures bytes, automatic expiry is recoverable, restore and inde
   expect((await download()).status).toBe(404);
   expect((await evidenceCreate(req('evidence','POST',upload,true))).status).toBe(409);
 });
-test('retention reductions leave existing expiry intact and indefinite extensions persist',async()=>{
+test('retention extends active evidence across multiple pages without reducing existing deadlines',async()=>{
   const revision=(await (await configGet(req('config'))).json()).data.revision;
   expect((await retentionPatch(req('retention','PATCH',{revision,retention:{mode:'days',days:30}}))).status).toBe(200);
   const mc=await prisma.discordModerationCase.findFirstOrThrow();
   const item=await prisma.discordEvidence.create({data:{caseId:mc.id,messageId:'990000000000000019',channelId:channel,authorId:discordId,sentAt:new Date(),content:'keep',expiresAt:new Date(Date.now()+30*86400000)}});
   expect((await retentionPatch(req('retention','PATCH',{revision:revision+1,retention:{mode:'days',days:7}}))).status).toBe(200);
   expect((await prisma.discordEvidence.findUniqueOrThrow({where:{id:item.id}})).expiresAt).toEqual(item.expiresAt);
+  const capturedAt = new Date('2024-02-28T15:00:00.123Z');
+  const expiresAt = new Date('2024-03-06T15:00:00.123Z');
+  const base = {caseId:mc.id,channelId:channel,authorId:discordId,sentAt:capturedAt,capturedAt,expiresAt};
+  await prisma.discordEvidence.createMany({data:[
+    ...Array.from({length:205},(_,i)=>({...base,messageId:String(BigInt('990000000000001000') + BigInt(i))})),
+    {...base,messageId:'990000000000001300',deletedAt:capturedAt},
+    {...base,messageId:'990000000000001301',indefinite:true,expiresAt:null},
+    {...base,messageId:'990000000000001302',deletedAt:capturedAt,purgedAt:capturedAt},
+  ]});
+  expect((await retentionPatch(req('retention','PATCH',{revision:revision+2,retention:{mode:'days',days:14}}))).status).toBe(200);
+  expect(await prisma.discordEvidence.count({where:{capturedAt,version:2,expiresAt:new Date('2024-03-13T15:00:00.123Z')}})).toBe(205);
+  expect(await prisma.discordEvidence.count({where:{capturedAt,version:1}})).toBe(3);
+  expect(await prisma.discordEvidence.findUniqueOrThrow({where:{id:item.id}})).toMatchObject({expiresAt:item.expiresAt,version:1});
 });
 test('website and Discord name updates share compare-and-set revision without storing rank prefix',async()=>{
   session.id=member;
@@ -104,10 +117,34 @@ test('member interactions enforce capacity, ownership, signup cancellation repla
   const orbat=await prisma.orbat.create({data:{name:'Discord integration operation',createdById:admin,startsAtUtc:new Date(Date.now()+86400000),endsAtUtc:new Date(Date.now()+90000000)}});
   const squad=await prisma.squad.create({data:{name:'Discord squad',orbatId:orbat.id,orderIndex:0}});
   const slot=await prisma.slot.create({data:{orbatId:orbat.id,squadId:squad.id,orderIndex:0,maxSignups:1}});
-  const create=await signupCreate(req('signup','POST',{slotId:slot.id},true,'discord-signup-1'),mc(orbat.id));expect(create.status).toBe(201);const signup=(await create.json()).data;
+  const other = await prisma.orbat.create({data:{name:'Different operation'}});
+  const create = (operation = orbat.id, key = 'discord-signup-1') =>
+    signupCreate(req('signup','POST',{slotId:slot.id},true,key),mc(operation));
+  expect((await create(other.id,'wrong-operation')).status).toBe(422);
+  const created = await create();
+  expect(created.status).toBe(201);
+  const signup = (await created.json()).data;
   const second=await prisma.slot.create({data:{orbatId:orbat.id,squadId:squad.id,orderIndex:1,maxSignups:1}});
-  expect((await signupMove(req('signup','PATCH',{signupId:signup.id,slotId:second.id},true,'discord-move-1'),mc(orbat.id))).status).toBe(200);
-  const del=()=>signupDelete(req('signup','DELETE',{signupId:signup.id},true,'discord-cancel-1'),mc(orbat.id));expect((await del()).status).toBe(200);expect((await del()).status).toBe(200);
+  const move = (signupId = signup.id) => signupMove(req('signup','PATCH',{signupId,slotId:second.id},true,'discord-move-1'),mc(orbat.id));
+  const cancel = (operation = orbat.id) => signupDelete(req('signup','DELETE',{signupId:signup.id},true,'discord-cancel-1'),mc(operation));
+  const foreign = await prisma.signup.create({data:{slotId:second.id,userId:admin}});
+  expect((await move(foreign.id)).status).toBe(403);
+  expect((await cancel(other.id)).status).toBe(403);
+  await prisma.signup.delete({where:{id:foreign.id}});
+  const moved = await move();
+  expect(moved.status).toBe(200);
+  const movedSignup = (await moved.json()).data;
+  expect((await cancel()).status).toBe(200);
+  await prisma.slot.deleteMany({where:{orbatId:orbat.id}});
+  const replay = await create();
+  expect(replay.status).toBe(201);
+  expect((await replay.json()).data).toEqual(signup);
+  expect((await (await move()).json()).data).toEqual(movedSignup);
+  expect((await cancel()).status).toBe(200);
+  expect((await cancel(other.id)).status).toBe(409);
+  expect((await create(other.id)).status).toBe(409);
+  expect((await create(orbat.id,'fresh-after-removal')).status).toBe(422);
+  expect(await prisma.botEvent.count({where:{aggregateId:String(orbat.id),type:'orbat.signup_changed'}})).toBe(3);
   await prisma.orbat.update({where:{id:orbat.id},data:{startsAtUtc:new Date(Date.now()-90000000),endsAtUtc:new Date(Date.now()-86400000)}});
   expect((await memberAvailability(req('availability','PATCH',{status:'absent'},true),mc(orbat.id))).status).toBe(409);
 });
