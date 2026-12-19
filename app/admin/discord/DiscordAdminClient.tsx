@@ -4,6 +4,7 @@ import Link from 'next/link';
 import BulkRoleActions from './BulkRoleActions';
 import type { Diagnostics } from '@/lib/discord/diagnostics';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { queueDiscordAction } from '@/app/components/queueDiscordAction';
 import { apiRequest } from '@/lib/api/client';
 import { CONFIG_FIELDS, DEFAULT_RETENTION, defaultSettings, parseSettings, type DiscordSettings, type Retention, type RoleMenu } from '@/lib/discord/config';
 
@@ -117,7 +118,7 @@ export default function DiscordAdminClient({ permissions, defaultWebsiteUrl = ''
     });
   };
   const queue = (kind: string, payload: object = {}) => run(async () => {
-    await apiRequest('/api/discord/commands', { method: 'POST', body: JSON.stringify({ requestKey: crypto.randomUUID(), kind, payload }) });
+    await queueDiscordAction('/api/discord/commands', { kind, payload });
     setNotice('Action queued. Check Activity for delivery and completion.');
   });
   const evidenceAction = (item: Evidence, action: 'delete' | 'restore' | 'indefinite') => {

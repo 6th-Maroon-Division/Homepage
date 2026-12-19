@@ -299,3 +299,48 @@ test('activity shows generic retry only for commands that support it', async ({p
   await expect(page.getByRole('button',{name:'Retry',exact:true})).toHaveCount(1);
   await expect(page.getByRole('article').filter({hasText:'welcome.test'}).getByRole('button',{name:'Retry'})).toBeEnabled();
 });
+
+for (const kind of ['welcome.test', 'announcement.reping'] as const) {
+  test(`${kind} reuses a lost receipt after reload and permits a later intentional send`, async ({ page, login, db }) => {
+    const channelId = '833333333333333334';
+    const welcome = kind === 'welcome.test';
+    const settings = { ...initialSettings(), welcomeEnabled: true, welcomeChannelId: channelId,
+      announcementsEnabled: true, announcementChannelId: channelId, allowEveryoneMention: true };
+    await db.discordIntegration.update({ where: { id: 1 }, data: { settings: { settings } } });
+    const orbat = await db.orbat.create({ data: { name: 'Retry receipt test' } });
+    if (!welcome) await db.discordAnnouncement.create({ data: {
+      orbatId: orbat.id, channelId, messageId: '833333333333333335', mention: 'everyone', missionText: 'Retry receipt test',
+    } });
+    const endpoint = welcome ? '/api/discord/commands' : `/api/discord/announcements/${orbat.id}`;
+    const keys: string[] = [];
+    await page.route('**' + endpoint, async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      keys.push(route.request().postDataJSON().requestKey);
+      const response = await route.fetch();
+      expect(response.status()).toBe(202);
+      if (keys.length === 1) {
+        // The bot finished before the browser learned that the queue accepted the request.
+        const { data } = await response.json();
+        await db.discordCommand.update({ where: { id: data.id }, data: { status: 'succeeded' } });
+        return route.fulfill({ status: 502, json: { error: { message: 'Receipt lost' } } });
+      }
+      return route.fulfill({ response });
+    });
+    await login();
+    await page.goto(welcome ? '/admin/discord' : `/admin/orbats/${orbat.id}`);
+    const send = page.getByRole('button', { name: welcome ? 'Queue test welcome' : 'Send another ping', exact: true });
+    if (welcome) await page.getByText('Welcome', { exact: true }).click();
+    await send.click();
+    await expect(page.getByText('Receipt lost', { exact: true })).toBeVisible();
+    await page.reload();
+    if (welcome) await page.getByText('Welcome', { exact: true }).click();
+    await send.click();
+    await expect(page.getByText(welcome ? 'Action queued. Check Activity for delivery and completion.' : 'Request queued. Delivery status appears below.')).toBeVisible();
+    expect(keys).toEqual([keys[0], keys[0]]);
+    expect(await db.discordCommand.count({ where: { requestKey: { in: keys } } })).toBe(1);
+    await send.click();
+    await expect.poll(() => keys.length).toBe(3);
+    expect(keys[2]).not.toBe(keys[0]);
+    await expect.poll(() => db.discordCommand.count({ where: { requestKey: { in: keys } } })).toBe(2);
+  });
+}

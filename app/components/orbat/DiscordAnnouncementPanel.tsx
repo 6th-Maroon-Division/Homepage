@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { queueDiscordAction } from '@/app/components/queueDiscordAction';
 import { apiRequest } from '@/lib/api/client';
 
 type AnnouncementData = {
@@ -49,7 +50,7 @@ export default function DiscordAnnouncementPanel({ orbatId, name }: { orbatId: n
   async function send(action: 'publish' | 'refresh' | 'reping' | 'repost') {
     setBusy(true); setError(''); setNotice('');
     try {
-      await apiRequest(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestKey: crypto.randomUUID(), action, channelId, mention: action === 'repost' ? 'none' : mention, missionText }) });
+      await queueDiscordAction(endpoint, { action, channelId, mention: action === 'repost' ? 'none' : mention, missionText });
       setNotice('Request queued. Delivery status appears below.');
       await load();
     } catch (e) { setError(e instanceof Error ? e.message : 'Unable to queue announcement.'); }
