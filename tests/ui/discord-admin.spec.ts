@@ -26,7 +26,7 @@ test('superadmin saves Discord settings and sees saved revision waiting for the 
   const saved = page.waitForResponse(response => response.url().endsWith('/api/discord/config') && response.request().method() === 'PUT');
   await page.getByRole('button', { name: 'Save configuration', exact: true }).click();
   expect((await saved).status()).toBe(200);
-  await expect(page.getByRole('status')).toContainText('Configuration saved. The bot must apply the new revision');
+  await expect(page.locator('main').getByRole('status')).toContainText('Configuration saved. The bot must apply the new revision');
   await expect(page.getByText('Saved · revision 2, waiting for bot', { exact: true })).toBeVisible();
   const persisted = await db.discordIntegration.findUniqueOrThrow({ where: { id: 1 } });
   expect(persisted.revision).toBe(2);
@@ -100,7 +100,7 @@ test('early timeout release queues an audited command and waits for bot confirma
     const queued = page.waitForResponse(response => response.url().endsWith(`/api/discord/cases/${moderationCase.id}/release`) && response.request().method() === 'POST');
     await caseCard.getByRole('button', { name: 'Release timeout', exact: true }).click();
     expect((await queued).status()).toBe(202);
-    await expect(page.getByRole('status')).toContainText('Timeout release queued; it takes effect when the bot confirms completion.');
+    await expect(page.locator('main').getByRole('status')).toContainText('Timeout release queued; it takes effect when the bot confirms completion.');
     const command = await db.discordCommand.findFirstOrThrow({ where: { kind: 'timeout.release', payload: { path: ['caseId'], equals: moderationCase.id } } });
     expect(command.status).toBe('pending');
     expect(command.payload).toMatchObject({ caseId: moderationCase.id, memberId: moderationCase.memberId, guildId });
@@ -221,7 +221,7 @@ test('bulk role changes queue a preview before offering confirmation', async ({p
   await page.goto('/admin/discord');
   await page.getByRole('button', {name: 'Bulk roles', exact: true}).click();
   await page.getByRole('button', {name: 'Preview default role assignment'}).click();
-  await expect(page.getByRole('status')).toContainText('Preview queued.');
+  await expect(page.locator('main').getByRole('status')).toContainText('Preview queued.');
   await expect(page.getByRole('button', {name: 'Confirm reviewed changes'})).toHaveCount(0);
   expect(await db.discordCommand.count({where: {kind: 'bulk.preview'}})).toBeGreaterThan(0);
   expect(await db.discordCommand.count({where: {kind: 'bulk.execute'}})).toBe(0);
