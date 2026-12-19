@@ -221,6 +221,9 @@ it('cancels expired bulk work during lease renewal instead of extending its exec
   mocks.db.discordBulkRoleAction.findUnique.mockResolvedValue({...plan(), expiresAt: new Date(0)});
   expect((await renewLease(req(credentials, true), {params: Promise.resolve({id: '10'})})).status).toBe(409);
   expect(mocks.db.discordCommand.update).toHaveBeenCalledWith({where: {id: 10}, data: {status: 'cancelled', errorCode: 'bulk_preview_stale', claimToken: null, leaseUntil: null}});
+  expect(mocks.db.discordBulkRoleAction.updateMany).toHaveBeenCalledWith({
+    where: {previewCommandId: 10, status: 'preview_pending'}, data: {status: 'cancelled'},
+  });
   expect(mocks.db.discordCommand.updateMany).not.toHaveBeenCalled();
 });
 

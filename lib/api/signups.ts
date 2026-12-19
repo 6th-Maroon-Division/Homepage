@@ -68,7 +68,7 @@ async function access(db: DB, userId: number, slot: Slot) {
 }
 function signupDto(row: { id: number; slotId: number; userId: number; createdAt: Date }, orbatId: number) { return { id: row.id, slotId: row.slotId, userId: row.userId, orbatId, createdAt: row.createdAt.toISOString() }; }
 function notify(principal: ApiPrincipal, audit: ApiAuditContext, orbatId: number, type: 'signup.created' | 'signup.moved' | 'signup.deleted', payload: Record<string, unknown>) { try { publishOrbatEvent({ type, orbatId, actorUserId: principal.kind === 'user' ? principal.userId : null, payload }); } catch { console.error('Signup notification failed', { correlationId: audit.correlationId, timestamp: new Date().toISOString() }); } }
-export async function mutateSignup(request: Request, principal: ApiPrincipal, audit: ApiAuditContext, method: 'POST' | 'PATCH' | 'DELETE', id?: number, memberOrbatId?: number) {
+export async function mutateSignup(request: Request, principal: ApiPrincipal, audit: ApiAuditContext, method: 'POST' | 'PATCH' | 'DELETE', id?: number, memberOrbatId?: number, checkInteraction?: (tx: DB) => Promise<void>) {
   query(request, []);
   const body = method === 'DELETE' ? {} : object(await readJsonBody(request), method === 'POST' ? ['slotId', 'userId', 'qualificationTrainingId'] : ['slotId', 'overrideRequirements', 'qualificationTrainingId']);
   if (method !== 'DELETE' && !numeric(body.slotId)) fail(422, 'validation_failed', 'slotId must be a numeric positive 32-bit ID.');
@@ -82,6 +82,7 @@ export async function mutateSignup(request: Request, principal: ApiPrincipal, au
   const receiptKey = key === null ? null : createHash('sha256').update(`${principal.kind}:${principal.kind === 'user' ? principal.userId : principal.tokenId}:${key}`).digest('hex');
   const hash = createHash('sha256').update(JSON.stringify({ method, id, slotId: body.slotId, userId: body.userId ?? 'me', overrideRequirements: body.overrideRequirements ?? false, qualificationTrainingId: body.qualificationTrainingId ?? null })).digest('hex');
   const result = await prisma.$transaction(async tx => {
+    await checkInteraction?.(tx);
     if (receiptKey) {
       const receipt = await tx.botIdempotencyReceipt.findUnique({ where: { idempotencyKey: receiptKey } });
       if (receipt && receipt.expiresAt > new Date()) {
@@ -189,7 +190,7 @@ export async function slotPage(request: Request, orbatId: number, principal?: Ap
   if (principal && audit && userId !== undefined && (principal.kind === 'bot' || principal.userId !== userId)) await writeApiAudit(prisma, audit, { action: 'user_data.read', resource: 'orbat_eligibility', resourceId: String(orbatId), targetUserIds: [userId], outcome: 'success' });
   return apiSuccess(data, { meta: { limit: pagination.limit, nextCursor: rows.length > pagination.limit ? String(rows[pagination.limit - 1].id) : null } });
 }
-export async function availability(request: Request, principal: ApiPrincipal, audit: ApiAuditContext, orbatId: number, targetId: string, method: 'GET' | 'PATCH' | 'DELETE') {
+export async function availability(request: Request, principal: ApiPrincipal, audit: ApiAuditContext, orbatId: number, targetId: string, method: 'GET' | 'PATCH' | 'DELETE', checkInteraction?: (tx: DB) => Promise<void>) {
   query(request, []);
   const body = method === 'PATCH' ? object(await readJsonBody(request), ['status', 'reason', 'lateMinutes', 'leaveEarlyMinutes']) : {};
   if (method === 'PATCH') {
@@ -202,6 +203,7 @@ export async function availability(request: Request, principal: ApiPrincipal, au
   if (key !== null && (!key.trim() || key.length > 200)) fail(400, 'invalid_request', 'Idempotency-Key must contain 1–200 characters.');
   const receiptKey = key === null ? null : createHash('sha256').update(`${principal.kind}:${principal.kind === 'user' ? principal.userId : principal.tokenId}:${key}`).digest('hex');
   const result = await prisma.$transaction(async tx => {
+    await checkInteraction?.(tx);
     const userId = await target(principal, targetId, tx);
     const hash = createHash('sha256').update(JSON.stringify({ method, orbatId, userId, status: body.status ?? null, reason: body.reason ?? null, lateMinutes: body.lateMinutes ?? null, leaveEarlyMinutes: body.leaveEarlyMinutes ?? null })).digest('hex');
     if (receiptKey) {

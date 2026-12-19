@@ -1,4 +1,4 @@
-import { memberTimeouts } from './timeout-fence';
+import { checkReleaseQueue, memberTimeouts } from './timeout-fence';
 import type { DiscordModerationCase } from '@/generated/prisma/client';
 import { prisma } from '@/lib/prisma';
 import { apiSuccess } from '@/lib/api/response';
@@ -73,8 +73,7 @@ export function release(request:Request,value:string) {
           (mc!.timeoutUntil <= new Date() && !unresolved && !mc!.releaseRequestedAt)) {
         fail(409,'No active timeout to release.');
       }
-      const pending=await tx.discordCommand.findFirst({where:{kind:'timeout.release',status:{in:['pending','running']},payload:{path:['caseId'],equals:caseId}}});
-      if(pending&&pending.requestKey!==b.requestKey)fail(409,'Release is already pending.');
+      await checkReleaseQueue(tx, mc!, b.requestKey);
       const command=await enqueue(tx,p,c,b.requestKey,'timeout.release',{caseId,memberId:mc!.memberId,guildId:mc!.guildId,...(b.reason!==undefined?{reason:b.reason}:{})});
       if (!mc!.releaseRequestedAt) {
         const releaseRequestedAt = new Date();

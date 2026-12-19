@@ -1,4 +1,4 @@
-import { memberTimeouts, requireSafeRelease } from './timeout-fence';
+import { checkReleaseQueue, memberTimeouts, requireSafeRelease } from './timeout-fence';
 import { isDeepStrictEqual } from 'node:util';
 import { guardBulkCommand, completeBulkCommand } from './bulk-roles';
 import { randomUUID } from 'node:crypto';
@@ -74,6 +74,7 @@ export function retryCommand(request:Request,value:string) {
       if(existing!.kind==='timeout.release') {
         const payload=existing!.payload as {caseId:number}; const mc=await tx.discordModerationCase.findUnique({where:{id:payload.caseId}});
         if(!mc||mc.releasedAt) fail(409,'This timeout is no longer pending release.');
+        await checkReleaseQueue(tx, mc!);
       }
       const result=await tx.discordCommand.update({where:{id:commandId},data:{status:'pending',generation:{increment:1},claimedBy:null,claimToken:null,leaseUntil:null,errorCode:null,requestedBy:p.kind==='user'?p.userId:null}});
       await writeApiAudit(tx,c,{action:'discord.command.retried',resource:'discord_command',resourceId:value,outcome:'success'});return result;
@@ -125,6 +126,12 @@ async function cancelCommand(tx:Prisma.TransactionClient,row:DiscordCommand,erro
   // All mutation and target routes require a live running lease.
   const bulk = row.kind === 'bulk.execute';
   await tx.discordCommand.update({where:{id:row.id},data:{status:'cancelled',errorCode,claimToken:bulk ? row.claimToken : null,leaseUntil:null}});
+  if (row.kind === 'bulk.preview') {
+    await tx.discordBulkRoleAction.updateMany({
+      where: { previewCommandId: row.id, status: 'preview_pending' },
+      data: { status: 'cancelled' },
+    });
+  }
   if (bulk) await tx.discordBulkRoleAction.updateMany({where:{executeCommandId:row.id,status:'queued'},data:{status:'cancelled'}});
 }
 export function claim(request:Request) {

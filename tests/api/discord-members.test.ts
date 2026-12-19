@@ -96,6 +96,20 @@ describe('Discord signup domain delegation', () => {
     expect(request.headers.get('Idempotency-Key')).toBe('discord-interaction-123');
     expect(await request.json()).toEqual({ slotId: 6 });
   });
+  it('rechecks the signup setting inside the transaction', async () => {
+    mocks.signup.mockImplementationOnce(async (...args) => {
+      enable({ signupEnabled: false });
+      await args[6](mocks.db);
+    });
+    expect((await signup(req('POST', { slotId: 6 }), params())).status).toBe(409);
+  });
+  it('rejects a link change while accepting availability', async () => {
+    mocks.availability.mockImplementationOnce(async (...args) => {
+      mocks.db.authAccount.findUnique.mockResolvedValue({ user: { ...member, id: 13 } });
+      await args[6](mocks.db);
+    });
+    expect((await updateAvailability(req('PATCH', { status: 'absent' }), params())).status).toBe(409);
+  });
   it('passes domain prerequisite failures back unchanged', async () => {
     mocks.signup.mockResolvedValue(Response.json({ error: { code: 'training_required', message: 'Required training missing.' } }, { status: 403 }));
     const response = await signup(req('POST', { slotId: 6 }), params());
@@ -114,7 +128,7 @@ describe('Discord signup domain delegation', () => {
     expect((await call(req(method, method === 'DELETE' ? { signupId: 29 } : { signupId: 29, slotId: 6 }), params())).status).toBe(200);
     expect(mocks.db.signup.findUnique).not.toHaveBeenCalled();
     expect(mocks.db.slot.findUnique).not.toHaveBeenCalled();
-    expect(mocks.signup.mock.lastCall!.slice(1)).toEqual([actor, expect.anything(), method, 29, 8]);
+    expect(mocks.signup.mock.lastCall!.slice(1)).toEqual([actor, expect.anything(), method, 29, 8, expect.any(Function)]);
   });
   it('passes a missing stable signup ID to canonical idempotency handling for cancellation retries', async () => {
     mocks.db.signup.findUnique.mockResolvedValue(null);
@@ -159,6 +173,15 @@ describe('Discord availability and eligibility use website policy', () => {
 });
 
 describe('Discord name synchronization revision safety', () => {
+  it('rejects a link transferred to another user with the same name revision during sync', async () => {
+    mocks.db.$transaction.mockImplementationOnce(async fn => {
+      mocks.db.authAccount.findUnique.mockResolvedValue({ user: { ...member, id: 13 } });
+      return fn(mocks.db);
+    });
+    expect((await name(req('PATCH', { username: 'Falcon', nameRevision: 3 }), params())).status).toBe(409);
+    expect(mocks.db.user.updateMany).not.toHaveBeenCalled();
+    expect(mocks.db.botEvent.create).not.toHaveBeenCalled();
+  });
   it('accepts moderator attribution, normalizes the base name, and increments its revision atomically', async () => {
     const moderator = '222222222222222222';
     expect((await name(req('PATCH', { username: ' Falcon ', nameRevision: 3, actorDiscordId: moderator }), params())).status).toBe(200);
