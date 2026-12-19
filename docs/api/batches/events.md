@@ -13,3 +13,13 @@ Read audits (`user_data.read`, resource `event`) include only returned other-use
 Tests: `tests/api/events.test.ts` (including SSE revocation/rollback/BigInt bounds and configuration/member projections); `tests/api-integration/events.test.ts` (4 real Prisma cases covering pagination, projection, audit privacy, live revocation and SSE handshake).
 
 Configuration, name, account-link, delete and merge invalidations are committed in the same database transaction as the change. Poll each aggregate independently. Fetch current configuration or linked-member data before acting; events do not instruct the bot to restore outdated names, roles or settings. OAuth profile refresh increments the same name revision used for Discord optimistic concurrency.
+
+## Training cancellation recipients (Discord protocol 2)
+
+`training.cancelled` now carries a durable `recipients` snapshot of the active
+scheduled/attended participants before cancellation clears attendee request links.
+Each entry contains `userId` and nullable `trainingRequestId`. Consumers must use
+this snapshot and recheck current notification/subscription permissions, rather
+than infer historical membership from attendee modification times. The payload
+shape is documented as `TrainingCancellationPayload` in the root OpenAPI.
+Legacy events without a snapshot do not establish an exact recipient set.

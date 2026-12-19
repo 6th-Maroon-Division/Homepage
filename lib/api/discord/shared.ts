@@ -27,7 +27,7 @@ export function text(v: unknown, max=2000): v is string { return typeof v === 's
 export function instant(v: unknown): Date { if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(v) || !Number.isFinite(Date.parse(v))) fail(422, 'Use an ISO timestamp with timezone.'); return new Date(v as string); }
 export function decode(value: unknown): {settings: DiscordSettings; retention: Retention} {
   const v = record(value) ? value : {};
-  return { settings: record(v.settings) ? v.settings as DiscordSettings : defaultSettings(), retention: record(v.retention) ? v.retention as Retention : DEFAULT_RETENTION };
+  return { settings: record(v.settings) ? { ...defaultSettings(), ...v.settings } as DiscordSettings : defaultSettings(), retention: record(v.retention) ? v.retention as Retention : DEFAULT_RETENTION };
 }
 export async function integration(db: Pick<Prisma.TransactionClient,'discordIntegration'> = prisma) {
   const row = await db.discordIntegration.findUnique({where:{id:1}});

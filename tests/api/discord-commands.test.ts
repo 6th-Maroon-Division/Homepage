@@ -173,12 +173,64 @@ describe('worker lease renewal', () => {
   it('only renews a current, unexpired bot-owned lease', async () => {
     const payload = { claimToken: 'claim-one', generation: 1 };
     expect((await lease(req('POST', payload), ctx())).status).toBe(403);
+    mocks.db.discordCommand.findUnique.mockResolvedValue({ ...row, status: 'running', claimToken: 'claim-one', claimedBy: 9, leaseUntil: new Date(Date.now() + 60000) });
     mocks.db.discordCommand.updateMany.mockResolvedValue({ count: 1 });
     expect((await lease(req('POST', payload, true), ctx())).status).toBe(200);
     expect(mocks.db.discordCommand.updateMany).toHaveBeenCalledWith({ where: expect.objectContaining({ id: 1, status: 'running', claimToken: 'claim-one', generation: 1, claimedBy: 9, leaseUntil: { gt: expect.any(Date) } }), data: { leaseUntil: expect.any(Date) } });
     mocks.db.discordCommand.updateMany.mockResolvedValue({ count: 0 });
     expect((await lease(req('POST', payload, true), ctx())).status).toBe(409);
   });
+  it.each([
+    { kind: 'welcome.test', permissions: [] },
+    { kind: 'announcement.refresh', permissions: ['discord:announce'] },
+    { kind: 'join.retry', permissions: ['discord:configure'] },
+  ])('commits cancellation when current requester grants no longer authorize $kind', async ({kind,permissions}) => {
+    mocks.db.discordCommand.findUnique.mockResolvedValue({ ...row, kind, status: 'running', claimToken: 'claim-one', claimedBy: 9, leaseUntil: new Date(Date.now()+60000) });
+    mocks.db.user.findUnique.mockResolvedValue(user(...permissions));
+    expect((await lease(req('POST', {claimToken: 'claim-one', generation: 1}, true), ctx())).status).toBe(409);
+    expect(mocks.db.discordCommand.update).toHaveBeenCalledWith({where: {id: 1}, data: {status: 'cancelled', errorCode: 'permission_revoked', claimToken: null, leaseUntil: null}});
+    expect(mocks.db.discordCommand.updateMany).not.toHaveBeenCalled();
+    expect(mocks.db.$transaction).toHaveBeenCalledWith(expect.any(Function), {isolationLevel: 'Serializable', timeout: 30000});
+  });
+  it.each([
+    {claimToken: 'other'}, {generation: 2}, {claimedBy: 10}, {leaseUntil: new Date(0)}, {status: 'succeeded'},
+  ])('refuses invalid claims without cancelling somebody else’s work %j', async override => {
+    mocks.db.discordCommand.findUnique.mockResolvedValue({...row, status: 'running', claimToken: 'claim-one', claimedBy: 9, leaseUntil: new Date(Date.now()+60000), ...override});
+    expect((await lease(req('POST', {claimToken: 'claim-one', generation: 1}, true), ctx())).status).toBe(409);
+    expect(mocks.db.discordCommand.update).not.toHaveBeenCalled();
+    expect(mocks.db.discordCommand.updateMany).not.toHaveBeenCalled();
+    expect(mocks.db.user.findUnique).not.toHaveBeenCalled();
+  });
+  it.each(['configuration_changed','honeypot_ban'])('cancels join retries after %s while waiting', async errorCode => {
+    mocks.db.discordCommand.findUnique.mockResolvedValue({...row, kind: 'join.retry', payload: {guildId: channelId, memberId: messageId, configRevision: 4}, status: 'running', claimToken: 'claim-one', claimedBy: 9, leaseUntil: new Date(Date.now()+60000)});
+    mocks.db.discordIntegration.findUnique.mockResolvedValue({revision: errorCode==='configuration_changed'?5:4, settings: {settings: {...defaultSettings(), guildId: channelId}}});
+    mocks.db.discordModerationCase.findFirst.mockResolvedValue(errorCode==='honeypot_ban'?{action: 'ban'}:null);
+    expect((await lease(req('POST', {claimToken: 'claim-one', generation: 1}, true), ctx())).status).toBe(409);
+    expect(mocks.db.discordCommand.update).toHaveBeenCalledWith({where: {id: 1}, data: expect.objectContaining({status: 'cancelled', errorCode})});
+    expect(mocks.db.discordCommand.updateMany).not.toHaveBeenCalled();
+  });
+  it('cancels a superseded announcement at claim and renewal', async () => {
+    const command={...row, kind: 'announcement.refresh', payload: {orbatId: 7}, status: 'running', claimToken: 'claim-one', claimedBy: 9, leaseUntil: new Date(Date.now()+60000)};
+    mocks.db.discordCommand.findUnique.mockResolvedValue(command);
+    mocks.db.discordCommand.findFirst.mockResolvedValue({...command, id: 2});
+    expect((await lease(req('POST', {claimToken: 'claim-one', generation: 1}, true), ctx())).status).toBe(409);
+    mocks.db.discordCommand.findFirst.mockResolvedValueOnce(command).mockResolvedValueOnce({...command, id: 2});
+    expect((await (await claim(req('POST', {}, true))).json()).data).toBeNull();
+    expect(mocks.db.discordCommand.update).toHaveBeenLastCalledWith({where: {id: 1}, data: expect.objectContaining({errorCode: 'announcement_superseded', status: 'cancelled'})});
+  });
+  it('cancels a release when the case was already released', async () => {
+    mocks.db.discordCommand.findUnique.mockResolvedValue({...row, kind: 'timeout.release', payload: {caseId: 2}, status: 'running', claimToken: 'claim-one', claimedBy: 9, leaseUntil: new Date(Date.now()+60000)});
+    mocks.db.discordModerationCase.findUnique.mockResolvedValue({releasedAt: new Date()});
+    expect((await lease(req('POST', {claimToken: 'claim-one', generation: 1}, true), ctx())).status).toBe(409);
+    expect(mocks.db.discordCommand.update).toHaveBeenCalledWith({where: {id: 1}, data: expect.objectContaining({errorCode: 'already_released', status: 'cancelled'})});
+  });
+  it('renews bot-originated work without requiring a human requester', async () => {
+    mocks.db.discordCommand.findUnique.mockResolvedValue({...row, requestedBy: null, status: 'running', claimToken: 'claim-one', claimedBy: 9, leaseUntil: new Date(Date.now()+60000)});
+    mocks.db.discordCommand.updateMany.mockResolvedValue({count: 1});
+    expect((await lease(req('POST', {claimToken: 'claim-one', generation: 1}, true), ctx())).status).toBe(200);
+    expect(mocks.db.user.findUnique).not.toHaveBeenCalled();
+  });
+
 });
 
 describe('announcement regression guards', () => {
@@ -273,6 +325,7 @@ describe('command contract and state edge cases', () => {
     }
   });
   it('confirms timeout release only on a successful acknowledgement', async () => {
+    mocks.db.discordModerationCase.findUnique.mockResolvedValue({releaseRequestedAt: now, execution: null});
     mocks.db.discordCommand.findUnique.mockResolvedValue({...row,kind:'timeout.release',payload:{caseId:1},status:'running',claimToken:'one',claimedBy:9,leaseUntil:new Date(Date.now()+60000)});
     expect((await complete(req('POST',{claimToken:'one',generation:1,success:true,result:{}},true),ctx())).status).toBe(200);
     expect(mocks.db.discordModerationCase.update).toHaveBeenCalledWith({where:{id:1},data:{status:'released',releasedAt:expect.any(Date)}});

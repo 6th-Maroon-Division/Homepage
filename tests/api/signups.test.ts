@@ -71,7 +71,7 @@ test('rank/training checks, temporary qualification and sideop rules share the e
   mocks.db.slot.findUnique.mockResolvedValue({ ...slot(), squadRole: { name: 'R', requiredTrainingIds: [7], requiredRankIds: [8] } });
   expect((await POST(req('POST', { slotId: 21 }))).status).toBe(409);
   mocks.db.rank.findMany.mockResolvedValue([{ id: 8, orderIndex: 2 }]); mocks.db.userRank.findUnique.mockResolvedValue({ currentRank: { orderIndex: 2 } });
-  let response = await POST(req('POST', { slotId: 21 })); expect((await response.json()).error.code).toBe('training_required');
+  const response = await POST(req('POST', { slotId: 21 })); expect((await response.json()).error.code).toBe('training_required');
   mocks.db.training.findMany.mockResolvedValue([{ id: 7, name: 'T', requiresOrbatQualification: true }]); mocks.db.userTraining.findMany.mockResolvedValue([{ trainingId: 7, status: 'needs_qualify' }]);
   expect((await POST(req('POST', { slotId: 21 }))).status).toBe(201);
   mocks.db.slot.findUnique.mockResolvedValue({ ...slot(), orbat: { ...operation(), isSideOp: true }, squadRole: { name: 'R', requiredTrainingIds: [999], requiredRankIds: [999] } });
@@ -228,4 +228,66 @@ test('self availability reads avoid audits and missing notes distinguish read fr
   mocks.db.signup.findMany.mockResolvedValue([{ ...signup(), user: { id: 4, username: 'Member' }, slot: { ...slot(), orbat: { ...operation(), startsAtUtc: null } } }]);
   const body = await (await userSignups(req('GET'), ctx('me'))).json();
   expect(body.data[0].orbat.startsAtUtc).toBeNull();
+});
+
+test('availability replay returns the original receipt without overwriting a newer note or repeating events', async () => {
+  const headers = { 'Idempotency-Key': 'availability-edit-one' };
+  const input = { status: 'unsure', reason: 'Synthetic private note' };
+  const first = await notePatch(req('PATCH', input, '', headers), noteCtx());
+  expect(first.status).toBe(200);
+  const original = await first.json();
+  const receipt = mocks.db.botIdempotencyReceipt.create.mock.lastCall![0].data;
+  expect(receipt.operation).toBe('canonical.availability.PATCH');
+  mocks.db.botIdempotencyReceipt.findUnique.mockResolvedValue(receipt);
+  mocks.db.orbatAttendanceNote.findUnique.mockResolvedValue({ ...note(), status: 'absent' });
+  vi.clearAllMocks();
+  const replay = await notePatch(req('PATCH', input, '', headers), noteCtx());
+  expect(replay.status).toBe(200);
+  expect(await replay.json()).toEqual(original);
+  expect(mocks.db.orbatAttendanceNote.upsert).not.toHaveBeenCalled();
+  expect(mocks.db.orbatAttendanceNote.findUnique).not.toHaveBeenCalled();
+  expect(mocks.db.botEvent.create).not.toHaveBeenCalled();
+  expect(mocks.publish).not.toHaveBeenCalled();
+  expect((await notePatch(req('PATCH', {status: 'absent'}, '', headers), noteCtx())).status).toBe(409);
+});
+
+test('availability deletion replay preserves a subsequently created note', async () => {
+  const headers = { 'Idempotency-Key': 'availability-delete-one' };
+  mocks.db.orbatAttendanceNote.findUnique.mockResolvedValue(note());
+  expect((await noteDelete(req('DELETE', undefined, '', headers), noteCtx())).status).toBe(200);
+  const receipt = mocks.db.botIdempotencyReceipt.create.mock.lastCall![0].data;
+  mocks.db.botIdempotencyReceipt.findUnique.mockResolvedValue(receipt);
+  vi.clearAllMocks();
+  const response = await noteDelete(req('DELETE', undefined, '', headers), noteCtx());
+  expect(response.status).toBe(200);
+  expect((await response.json()).data).toBeNull();
+  expect(mocks.db.orbatAttendanceNote.delete).not.toHaveBeenCalled();
+  expect(mocks.db.botEvent.create).not.toHaveBeenCalled();
+  expect(mocks.publish).not.toHaveBeenCalled();
+});
+
+test('availability receipts revalidate target hierarchy before returning private saved data', async () => {
+  const headers = { 'Idempotency-Key': 'availability-staff-edit' };
+  expect((await notePatch(req('PATCH', {status: 'unsure'}, '', headers), noteCtx('5'))).status).toBe(200);
+  mocks.db.botIdempotencyReceipt.findUnique.mockResolvedValue(mocks.db.botIdempotencyReceipt.create.mock.lastCall![0].data);
+  mocks.db.user.findUnique.mockResolvedValue({id: 4, userPermissions: []});
+  expect((await notePatch(req('PATCH', {status: 'unsure'}, '', headers), noteCtx('5'))).status).toBe(403);
+});
+
+test.each([' ', 'x'.repeat(201)])('availability rejects invalid idempotency keys', async key => {
+  const headers = { 'Idempotency-Key': key };
+  expect((await notePatch(req('PATCH', {status: 'unsure'}, '', headers), noteCtx())).status).toBe(400);
+  expect((await noteDelete(req('DELETE', undefined, '', headers), noteCtx())).status).toBe(400);
+  expect(mocks.db.orbatAttendanceNote.upsert).not.toHaveBeenCalled();
+});
+
+test('availability scopes receipts to actors and does not apply mutation keys to reads', async () => {
+  const headers = { 'Idempotency-Key': 'shared-availability-key' };
+  expect((await notePatch(req('PATCH', {status: 'unsure'}, '', headers), noteCtx())).status).toBe(200);
+  const userKey = mocks.db.botIdempotencyReceipt.create.mock.lastCall![0].data.idempotencyKey;
+  expect((await notePatch(req('PATCH', {status: 'unsure'}, '', {...headers, authorization: 'Bearer token'}), noteCtx('4'))).status).toBe(200);
+  expect(mocks.db.botIdempotencyReceipt.create.mock.lastCall![0].data.idempotencyKey).not.toBe(userKey);
+  vi.clearAllMocks();
+  expect((await noteGet(req('GET', undefined, '', headers), noteCtx())).status).toBe(200);
+  expect(mocks.db.botIdempotencyReceipt.findUnique).not.toHaveBeenCalled();
 });

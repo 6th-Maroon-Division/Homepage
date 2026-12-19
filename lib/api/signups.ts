@@ -187,8 +187,21 @@ export async function availability(request: Request, principal: ApiPrincipal, au
     for (const key of ['lateMinutes', 'leaveEarlyMinutes']) if (body[key] !== undefined && body[key] !== null && (typeof body[key] !== 'number' || !Number.isInteger(body[key]) || (body[key] as number) < 0 || (body[key] as number) > 2147483647)) fail(422, 'validation_failed', 'Minute estimates must be nonnegative numeric integers.');
     if (body.status === 'late_unsure' && body.lateMinutes == null && body.leaveEarlyMinutes == null) fail(422, 'validation_failed', 'Provide a late or early minute estimate.');
   }
+  const key = method === 'GET' ? null : request.headers.get('idempotency-key');
+  if (key !== null && (!key.trim() || key.length > 200)) fail(400, 'invalid_request', 'Idempotency-Key must contain 1–200 characters.');
+  const receiptKey = key === null ? null : createHash('sha256').update(`${principal.kind}:${principal.kind === 'user' ? principal.userId : principal.tokenId}:${key}`).digest('hex');
   const result = await prisma.$transaction(async tx => {
     const userId = await target(principal, targetId, tx);
+    const hash = createHash('sha256').update(JSON.stringify({ method, orbatId, userId, status: body.status ?? null, reason: body.reason ?? null, lateMinutes: body.lateMinutes ?? null, leaveEarlyMinutes: body.leaveEarlyMinutes ?? null })).digest('hex');
+    if (receiptKey) {
+      const receipt = await tx.botIdempotencyReceipt.findUnique({ where: { idempotencyKey: receiptKey } });
+      if (receipt && receipt.expiresAt > new Date()) {
+        if (receipt.requestHash !== hash || receipt.operation !== `canonical.availability.${method}`) fail(409, 'idempotency_conflict', 'Idempotency key was used for a different request.');
+        const saved = receipt.responseBody as { data: Prisma.JsonValue };
+        return { data: saved.data, userId, replay: true };
+      }
+      if (receipt) await tx.botIdempotencyReceipt.delete({ where: { idempotencyKey: receiptKey } });
+    }
     const orbat = await tx.orbat.findUnique({ where: { id: orbatId }, select: { id: true, startsAtUtc: true, endsAtUtc: true, eventDate: true, startTime: true, endTime: true } });
     if (!orbat) fail(404, 'not_found', 'Operation not found.');
     const existing = await tx.orbatAttendanceNote.findUnique({ where: { orbatId_userId: { orbatId, userId } } });
@@ -204,8 +217,10 @@ export async function availability(request: Request, principal: ApiPrincipal, au
     if (method === 'DELETE') await tx.orbatAttendanceNote.delete({ where: { id: existing!.id } });
     await appendBotEvent({ type: 'orbat.availability_changed', aggregate: 'orbat', aggregateId: orbatId, payload: { orbatId, userId, status: saved?.status ?? null } }, tx);
     await writeApiAudit(tx, audit, { action: method === 'DELETE' ? 'orbat_availability.deleted' : 'orbat_availability.updated', resource: 'orbat_availability', resourceId: String(orbatId), targetUserIds: [userId], outcome: 'success', before: existing ? { id: existing.id, status: existing.status, reason: existing.reason, lateMinutes: existing.lateMinutes, leaveEarlyMinutes: existing.leaveEarlyMinutes } : {}, after: saved ? { id: saved.id, status: saved.status, reason: saved.reason, lateMinutes: saved.lateMinutes, leaveEarlyMinutes: saved.leaveEarlyMinutes } : { deleted: true } });
-    return { data: saved ? { ...saved, createdAt: saved.createdAt.toISOString(), updatedAt: saved.updatedAt.toISOString() } : null, userId };
+    const data = saved ? { ...saved, createdAt: saved.createdAt.toISOString(), updatedAt: saved.updatedAt.toISOString() } : null;
+    if (receiptKey) await tx.botIdempotencyReceipt.create({ data: { idempotencyKey: receiptKey, operation: `canonical.availability.${method}`, requestHash: hash, responseStatus: 200, responseBody: { data }, expiresAt: new Date(Date.now() + 86400000) } });
+    return { data, userId, replay: false };
   }, { isolationLevel: 'Serializable' });
-  if (method !== 'GET') { try { publishOrbatEvent({ type: 'orbat.updated', orbatId, actorUserId: principal.kind === 'user' ? principal.userId : null }); } catch { console.error('Availability notification failed', { correlationId: audit.correlationId, timestamp: new Date().toISOString() }); } }
+  if (method !== 'GET' && !('replay' in result && result.replay)) { try { publishOrbatEvent({ type: 'orbat.updated', orbatId, actorUserId: principal.kind === 'user' ? principal.userId : null }); } catch { console.error('Availability notification failed', { correlationId: audit.correlationId, timestamp: new Date().toISOString() }); } }
   return apiSuccess(result.data);
 }

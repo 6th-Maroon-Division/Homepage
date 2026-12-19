@@ -13,8 +13,12 @@ export const CONFIG_FIELDS: Field[] = [
   { key: 'recruitLobbyId', label: 'Recruitment lobby channel', group: 'Welcome', type: 'id', default: '' },
   { key: 'rulesChannelId', label: 'Rules channel', group: 'Welcome', type: 'id', default: '' },
   { key: 'guidebookUrl', label: 'Guidebook URL', group: 'Welcome', type: 'url', default: '' },
+  { key: 'welcomeThumbnailUrl', label: 'Logo URL (top right)', group: 'Message appearance', type: 'url', default: '' },
+  { key: 'welcomeBannerUrl', label: 'Banner URL (welcome messages only)', group: 'Message appearance', type: 'url', default: '' },
   { key: 'welcomeTemplate', label: 'Welcome message', group: 'Welcome', type: 'textarea', default: '**From the 6MD recruitment team,**\nHey {member}, welcome to **{server}**! Sit tight and {recruiter_role} will give you an introduction. Questions? Visit {recruit_lobby}. [Guidebook]({guidebook_url}) | Rules: {rules_channel}' },
   { key: 'announcementsEnabled', label: 'Enable mission announcements', group: 'Announcements', type: 'boolean', default: false },
+  { key: 'trainingNotificationChannelId', label: 'Training notification channel (optional)', group: 'Notifications', type: 'id', default: '' },
+  { key: 'promotionNotificationChannelId', label: 'Promotion notification channel (optional)', group: 'Notifications', type: 'id', default: '' },
   { key: 'announcementChannelId', label: 'Default mission ping channel', group: 'Announcements', type: 'id', default: '' },
   { key: 'allowEveryoneMention', label: 'Allow an explicit everyone ping', group: 'Announcements', type: 'boolean', default: false },
   { key: 'mentionRoleIds', label: 'Allowed mention roles', group: 'Announcements', type: 'ids', default: [] },
@@ -50,7 +54,7 @@ export type DiscordSettings = Record<string, string | number | boolean | string[
 export const defaultSettings = (): DiscordSettings => ({ ...Object.fromEntries(CONFIG_FIELDS.map(f => [f.key, Array.isArray(f.default) ? [...f.default] : f.default])), menus: [] });
 export type Retention = { mode: 'days' | 'indefinite'; days: number | null };
 export const DEFAULT_RETENTION: Retention = { mode: 'days', days: 7 };
-export const snowflake = (v: unknown): v is string => typeof v === 'string' && /^\d{17,20}$/.test(v);
+export const snowflake = (v: unknown): v is string => typeof v === 'string' && /^\d{17,20}$/.test(v) && BigInt(v) <= BigInt('18446744073709551615');
 export const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 export function parseRetention(v: unknown): Retention | null {
   if (!record(v) || Object.keys(v).some(k => !['mode', 'days'].includes(k))) return null;
@@ -60,6 +64,8 @@ export function parseRetention(v: unknown): Retention | null {
 export function parseSettings(v: unknown): { data?: DiscordSettings; error?: string } {
   if (!record(v) || Object.keys(v).some(k => !CONFIG_FIELDS.some(f => f.key === k) && k !== 'menus')) return { error: 'Unknown configuration field.' };
   for (const f of CONFIG_FIELDS) {
+    const image = f.key === 'welcomeThumbnailUrl' || f.key === 'welcomeBannerUrl';
+    if (image && !(f.key in v)) continue;
     const value = v[f.key];
     let valid = false;
     if (f.type === 'boolean') valid = typeof value === 'boolean';
@@ -69,7 +75,7 @@ export function parseSettings(v: unknown): { data?: DiscordSettings; error?: str
       valid = value.length <= (f.type === 'textarea' ? 1800 : 500);
       if (f.type === 'id') valid = value === '' || snowflake(value);
       if (f.type === 'color') valid = /^#[0-9a-fA-F]{6}$/.test(value);
-      if (f.type === 'url' && value) { try { const u = new URL(value); valid = ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password; } catch { valid = false; } }
+      if (f.type === 'url' && value) { try { const u = new URL(value); valid = valid && ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password && (!image || /^https:\/\/[^\s\\/]+(?:\/[^\s\\]*)?$/i.test(value)); } catch { valid = false; } }
     }
     if (!valid) return { error: `Invalid ${f.label}.` };
   }
@@ -83,13 +89,13 @@ export function parseSettings(v: unknown): { data?: DiscordSettings; error?: str
       emojis.add(entry.emoji); roleIds.add(entry.roleId);
     }
   }
-  const config = v as DiscordSettings;
+  const config: DiscordSettings = { welcomeThumbnailUrl: '', welcomeBannerUrl: '', ...(v as DiscordSettings) };
   if (['defaultRoleIds', 'membershipRoleIds', 'exemptRoleIds'].some(key => (config[key] as string[]).some(id => roleIds.has(id))) || roleIds.has(String(config.recruiterRoleId))) return { error: 'Reaction roles cannot also be default, membership, staff, or exempt roles.' };
   if ((config.defaultRoleIds as string[]).some(id => (config.membershipRoleIds as string[]).includes(id))) return { error: 'Default join roles cannot establish membership.' };
   if (!/^\d+(,\d+){4}$/.test(String(config.retryDelays)) || String(config.retryDelays).split(',').some(n => Number(n) < 1 || Number(n) > 86400)) return { error: 'Provide five retry delays between 1 and 86400 seconds.' };
   if (!String(config.nicknameFormat).includes('{name}') || !String(config.nicknameFormat).includes('{rank}')) return { error: 'Nickname format must contain {rank} and {name}.' };
   if (Number(config.freshnessSeconds) < Number(config.pollSeconds)) return { error: 'Configuration lifetime must cover at least one polling interval.' };
-  if ((config.welcomeEnabled || config.announcementsEnabled || config.honeypotEnabled || config.nicknameSync || config.rankRoleSync || config.menus.length || (config.defaultRoleIds as string[]).length) && (!config.guildId || !config.websiteUrl)) return { error: 'Configure the server and website URL before enabling features.' };
+  if ((config.welcomeEnabled || config.announcementsEnabled || config.honeypotEnabled || config.nicknameSync || config.rankRoleSync || config.trainingNotificationChannelId || config.promotionNotificationChannelId || config.menus.length || (config.defaultRoleIds as string[]).length) && (!config.guildId || !config.websiteUrl)) return { error: 'Configure the server and website URL before enabling features.' };
   if (config.welcomeEnabled && !config.welcomeChannelId || config.announcementsEnabled && !config.announcementChannelId || config.honeypotEnabled && (!config.honeypotChannelId || !(config.membershipRoleIds as string[]).length || !config.staffLogChannelId)) return { error: 'Enabled features require their destination channels; honeypot requires membership roles and a staff log.' };
   return { data: config };
 }

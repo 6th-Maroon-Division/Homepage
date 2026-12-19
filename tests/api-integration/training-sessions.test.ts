@@ -80,6 +80,8 @@ test('cancellation releases request links for rescheduling, resets reminders and
   const row = await prisma.trainingSessionAttendee.findUniqueOrThrow({ where: { id: attendee.id } }); expect(row).toMatchObject({ status: 'cancelled', trainingRequestId: null, reminder24hSentAt: null });
   expect((await prisma.trainingRequest.findUniqueOrThrow({ where: { id: request.id } })).status).toBe('approved');
   expect(await prisma.botEvent.count({ where: { aggregateId: String(data.id), type: 'training.cancelled' } })).toBe(1);
+  const cancellation = await prisma.botEvent.findFirstOrThrow({where: {aggregateId: String(data.id), type: 'training.cancelled'}});
+  expect(cancellation.payload).toMatchObject({recipients: [{userId: attendee.userId, trainingRequestId: attendee.trainingRequestId}]});
   const replacement = await create(req('POST', { trainingId: item.id, trainerId: staff, attendeeUserIds: [member] })); expect(replacement.status).toBe(201);
 });
 

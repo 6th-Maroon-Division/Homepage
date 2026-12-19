@@ -14,6 +14,7 @@ import { POST as confirm } from '@/app/api/discord/bulk-roles/[id]/confirm/route
 import { POST as targets } from '@/app/api/discord/bulk-roles/[id]/targets/route';
 import { POST as outcomes } from '@/app/api/discord/bulk-roles/[id]/outcomes/route';
 import { POST as claim } from '@/app/api/discord/commands/claim/route';
+import { POST as renewLease } from '@/app/api/discord/commands/[id]/lease/route';
 import { POST as complete } from '@/app/api/discord/commands/[id]/complete/route';
 import { POST as retry } from '@/app/api/discord/commands/[id]/retry/route';
 import { defaultSettings } from '@/lib/discord/config';
@@ -213,4 +214,12 @@ describe('manual join-role retry queue safety', () => {
     expect((await retry(req({}), context)).status).toBe(409);
     expect(mocks.db.discordCommand.update).not.toHaveBeenCalled();
   });
+});
+
+
+it('cancels expired bulk work during lease renewal instead of extending its execution window', async () => {
+  mocks.db.discordBulkRoleAction.findUnique.mockResolvedValue({...plan(), expiresAt: new Date(0)});
+  expect((await renewLease(req(credentials, true), {params: Promise.resolve({id: '10'})})).status).toBe(409);
+  expect(mocks.db.discordCommand.update).toHaveBeenCalledWith({where: {id: 10}, data: {status: 'cancelled', errorCode: 'bulk_preview_stale', claimToken: null, leaseUntil: null}});
+  expect(mocks.db.discordCommand.updateMany).not.toHaveBeenCalled();
 });

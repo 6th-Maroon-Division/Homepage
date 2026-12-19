@@ -1,8 +1,7 @@
 import { handleApiRequest } from '@/lib/api/handler';
-import { apiError, apiSuccess } from '@/lib/api/response';
+import { apiError } from '@/lib/api/response';
 import { writeApiAudit } from '@/lib/api/audit';
-import { isSessionStaff, sessionActor, sessionId as parseSessionId, validateSessionBody, sessionJson, safeSessionPublish, sessionDatabaseError, auditSessionRead, sessionSnapshot, attendeeSnapshot } from '@/lib/api/training-session-contract';
-import { NextResponse } from 'next/server';
+import { isSessionStaff, sessionActor, sessionId as parseSessionId, validateSessionBody, sessionJson, safeSessionPublish, sessionDatabaseError, auditSessionRead, sessionSnapshot } from '@/lib/api/training-session-contract';
 import { prisma } from '@/lib/prisma';
 import { assertEligibleTrainingStaff } from '@/lib/training-staff';
 import { createSessionNotification, publishSessionNotifications, type SessionNotifications } from '@/lib/api/training-session-notifications';
@@ -14,8 +13,7 @@ import { Prisma } from '@/generated/prisma/client';
 const userSelect = { id: true, username: true, avatarUrl: true } as const;
 type RouteContext = { params: Promise<{ id: string }> };
 
-const SESSION_STATUSES = ['proposed', 'scheduled', 'in_progress', 'completed', 'cancelled'] as const;
-type SessionStatus = (typeof SESSION_STATUSES)[number];
+type SessionStatus = 'proposed' | 'scheduled' | 'in_progress' | 'completed' | 'cancelled';
 type JsonObject = Record<string, unknown>;
 
 class SessionUpdateError extends Error {
@@ -416,6 +414,7 @@ export async function PATCH(request: Request, context: RouteContext) {
         startsAt: startsAt?.toISOString() ?? null,
         endsAt: startsAt && durationMinutes !== null ? new Date(startsAt.getTime() + durationMinutes * 60_000).toISOString() : null,
         websiteUrl: `/trainings/sessions/${sessionId}`, version: trainingSession.updatedAt.toISOString(),
+        ...(status === 'cancelled' ? {recipients: activeAttendees.filter(attendee => ['scheduled','attended'].includes(attendee.status)).map(attendee => ({userId: attendee.userId, trainingRequestId: attendee.trainingRequestId}))} : {}),
       },
     }, tx);
   }

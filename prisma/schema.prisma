@@ -1174,6 +1174,9 @@ model DiscordModerationCase {
   occurredAt     DateTime
   timeoutUntil   DateTime?
   releasedAt     DateTime?
+  releaseRequestedAt DateTime?
+  executionVersion Int @default(1)
+  execution      Json?
   cleanup        Json?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt

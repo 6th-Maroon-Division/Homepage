@@ -35,6 +35,7 @@ export function inventoryError(settings: DiscordSettings, metadata: unknown, obs
     for (const id of settings.mentionRoleIds as string[]) references.push({id, field: 'mentionRoleIds'});
   }
   if (settings.honeypotEnabled) for (const key of ['honeypotChannelId', 'staffLogChannelId']) references.push({id: String(settings[key]), field: key, channel: true, manage: true});
+  for (const key of ['trainingNotificationChannelId','promotionNotificationChannelId']) if(settings[key]) references.push({id:String(settings[key]),field:key,channel:true,manage:true});
   for (const menu of settings.menus) {
     references.push({id: menu.channelId, field: 'menus', channel: true, manage: true});
     for (const entry of menu.entries) references.push({id: entry.roleId, field: 'menus', manage: true});

@@ -110,7 +110,7 @@
           "Discord integration"
         ],
         "summary": "Replace Discord behavioral configuration",
-        "description": "Requires discord:configure. Full settings snapshot and current revision required. Server identity cannot change after initial configuration. Reaction roles cannot overlap membership, default, exemption, recruiter, or active rank roles. Retention uses its dedicated endpoint.",
+        "description": "Requires discord:configure. Full settings snapshot and current revision required. Server identity cannot change after initial configuration. Reaction roles cannot overlap membership, default, exemption, recruiter, or active rank roles. Default join roles also cannot overlap active rank mappings (422). Retention uses its dedicated endpoint.",
         "security": [
           {
             "sessionCookie": []
@@ -1870,7 +1870,7 @@
           "Discord integration"
         ],
         "summary": "Report moderation enforcement and cleanup",
-        "description": "Bot token only. Cannot punish an exempt or released case, or regress an applied case to failed. Applied timeouts require appliedAt and timeoutUntil, validating the configured minimum duration from actual execution. Cleanup contains counts and up to 500 per-message status/error records, never message content. Cleanup-only reports (without status, appliedAt or timeoutUntil) are accepted even after early release and cannot change punishment state. Empty updates are rejected; punishment timestamps require status. Cleanup-only updates omit status and cannot supply punishment timestamps; they remain valid after timeout release without changing releasedAt, timeoutUntil or status.",
+        "description": "Bot token only. Cannot punish an exempt or released case, or regress an applied case to failed. Applied timeouts require appliedAt and timeoutUntil, validating the configured minimum duration from actual execution. Cleanup contains counts and up to 500 per-message status/error records, never message content. Cleanup-only reports (without status, appliedAt or timeoutUntil) are accepted even after early release and cannot change punishment state. Empty updates are rejected; punishment timestamps require status. Cleanup-only updates omit status and cannot supply punishment timestamps; they remain valid after timeout release without changing releasedAt, timeoutUntil or status. Applied punishment requires the owning executionToken; a definitive failed execution settles its reservation. An unresolved write must never be reported as failed solely because of elapsed time. Cleanup-only reports remain independent of release.",
         "security": [
           {
             "apiKey": []
@@ -2055,6 +2055,10 @@
                       }
                     },
                     "required": []
+                  },
+                  "executionToken": {
+                    "type": "string",
+                    "maxLength": 100
                   }
                 },
                 "anyOf": [
@@ -2211,7 +2215,7 @@
           "Discord integration"
         ],
         "summary": "Request early timeout release",
-        "description": "Requires discord:timeout_release. Queues a deduplicated release for an unexpired timeout. Website marks release only after executor acknowledgement. No extra moderation-view permission required.",
+        "description": "Requires discord:timeout_release. Queues a deduplicated release for an unexpired timeout. Website marks release only after executor acknowledgement. No extra moderation-view permission required. Queuing atomically persists releaseRequestedAt and advances executionVersion, blocking new punishment dispatch. Outstanding reservations must settle before clearing Discord or confirming release. Reservations never automatically expire.",
         "security": [
           {
             "sessionCookie": []
@@ -2842,7 +2846,7 @@
           "Discord integration"
         ],
         "summary": "Renew an active command lease",
-        "description": "Bot token only. Matching claim, generation and bot identity must still own an unexpired running lease. Renews for five minutes. Renew during long retry delays; an expired lease requires reconciliation and reclaim.",
+        "description": "Bot token only. Matching claim, generation and bot identity must own an unexpired running lease. Serializable renewal rechecks current requester action permissions (including ORBAT edit or join retry grants), join configuration and ban guards, timeout release state, reviewed bulk validity and announcement supersession. Invalid work is durably cancelled and renewal returns 409. Valid work renews for five minutes. Workers must stop effects on refusal, including during long retry delays. This is authorization at renewal time, not an atomic transaction with Discord; completion receipts still report already-performed effects under the existing claim rules.",
         "security": [
           {
             "apiKey": []
@@ -3991,7 +3995,7 @@
           "Discord integration"
         ],
         "summary": "Update linked member availability",
-        "description": "Bot token only. Uses linked member identity and canonical website rules without staff deadline exceptions. Feature must be enabled. Absence does not implicitly cancel a signup.",
+        "description": "Bot token only. Uses the currently linked member identity and canonical website rules without staff deadline exceptions. Feature must be enabled. Absence does not implicitly cancel a signup. Optional Idempotency-Key enables the canonical 24-hour availability receipt; identical replay returns the original response without overwriting newer edits or deleting a recreated note. Current link and target access are rechecked. Conflicting reuse returns 409; receipt scope is the linked website user, matching signup interactions. Reconcile uncertain requests beyond the receipt window.",
         "security": [
           {
             "apiKey": []
@@ -4085,6 +4089,17 @@
           }
         },
         "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "description": "Optional actor-scoped receipt key. Replay identical mutations within 24 hours; do not retry an uncertain request beyond that window without reconciliation.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
           {
             "name": "discordId",
             "in": "path",
@@ -4155,7 +4170,7 @@
           "Discord integration"
         ],
         "summary": "Clear linked member availability",
-        "description": "Bot token only. Uses linked member identity and canonical website rules without staff deadline exceptions. Feature must be enabled. Absence does not implicitly cancel a signup.",
+        "description": "Bot token only. Uses the currently linked member identity and canonical website rules without staff deadline exceptions. Feature must be enabled. Absence does not implicitly cancel a signup. Optional Idempotency-Key enables the canonical 24-hour availability receipt; identical replay returns the original response without overwriting newer edits or deleting a recreated note. Current link and target access are rechecked. Conflicting reuse returns 409; receipt scope is the linked website user, matching signup interactions. Reconcile uncertain requests beyond the receipt window.",
         "security": [
           {
             "apiKey": []
@@ -4249,6 +4264,17 @@
           }
         },
         "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "description": "Optional actor-scoped receipt key. Replay identical mutations within 24 hours; do not retry an uncertain request beyond that window without reconciliation.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
           {
             "name": "discordId",
             "in": "path",
@@ -6778,6 +6804,384 @@
           }
         ]
       }
+    },
+    "/discord/cases/{id}/execution": {
+      "post": {
+        "tags": [
+          "Discord integration"
+        ],
+        "summary": "Reserve or settle moderation execution and prepare timeout release",
+        "description": "Bot token only. reserve atomically checks current policy, captured fresh member roles, configuration revision, case executionVersion and optional reviewed retry claim. A new reservation permits one dispatch. Replays return replay=true and must never dispatch again. settle certifies a definite rejection with no remote effect, never an uncertain timeout. Applied outcomes use the case PATCH and matching executionToken. release validates an active timeout.release claim and refuses while a reservation is unresolved. Reservations have no automatic expiry: uncertainty blocks release until reconciled; stop old bot processes before upgrading.",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "token": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 150
+                        },
+                        "version": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 2147483647
+                        },
+                        "replay": {
+                          "type": "boolean"
+                        },
+                        "settled": {
+                          "type": "boolean"
+                        },
+                        "allowed": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing permission or bot-only restriction",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Concurrent revision or state conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "reserve",
+                      "settle",
+                      "release"
+                    ]
+                  },
+                  "requestKey": {
+                    "type": "string",
+                    "pattern": "^[-a-zA-Z0-9_:]{8,150}$"
+                  },
+                  "version": {
+                    "source": "id001"
+                  },
+                  "configRevision": {
+                    "source": "id001"
+                  },
+                  "roleIds": {
+                    "type": "array",
+                    "maxItems": 250,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[0-9]{17,20}$"
+                    }
+                  },
+                  "token": {
+                    "source": "id002"
+                  },
+                  "commandId": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 1
+                  },
+                  "claimToken": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 150
+                  },
+                  "generation": {
+                    "source": "id003"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "oneOf": [
+                  {
+                    "properties": {
+                      "action": {
+                        "const": "reserve"
+                      }
+                    },
+                    "required": [
+                      "requestKey",
+                      "version",
+                      "configRevision",
+                      "roleIds"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "action": {
+                        "const": "settle"
+                      }
+                    },
+                    "required": [
+                      "token"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "action": {
+                        "const": "release"
+                      }
+                    },
+                    "required": [
+                      "commandId",
+                      "claimToken",
+                      "generation"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/discord/cases/{id}/retry": {
+      "post": {
+        "tags": [
+          "Discord integration"
+        ],
+        "summary": "Queue a reviewed moderation or cleanup retry",
+        "description": "Staff session only; bot credentials cannot create their own reviewed retries. Requires discord:configure and discord:retry. Review current case executionVersion. Only unreleased failed punishments or incomplete cleanup may be retried. Unresolved executions, stale reviews and duplicate active retries return 409. Punishment retries advance executionVersion without authorizing automatic dispatch; the bot must hold the reviewed command claim and reserve against current policy. Cleanup retains the original occurredAt minus 30 minutes and never changes punishment or release state. Generic command retry is forbidden; failures require a new review.",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/DiscordCommand"
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing permission or bot-only restriction",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Concurrent revision or state conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiFailure"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "requestKey": {
+                    "type": "string",
+                    "pattern": "^[-a-zA-Z0-9_]{8,100}$"
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "punishment",
+                      "cleanup"
+                    ]
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  }
+                },
+                "required": [
+                  "requestKey",
+                  "action",
+                  "version"
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6785,6 +7189,355 @@
       "DiscordSettings": {
         "type": "object",
         "additionalProperties": false,
+        "properties": {
+          "guildId": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500,
+            "pattern": "^(?:|[0-9]{17,20})$"
+          },
+          "websiteUrl": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500
+          },
+          "defaultRoleIds": {
+            "type": "array",
+            "default": [],
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9]{17,20}$"
+            }
+          },
+          "joinRetryFirstSeconds": {
+            "type": "integer",
+            "default": 10,
+            "minimum": 1,
+            "maximum": 3600
+          },
+          "joinRetrySecondSeconds": {
+            "type": "integer",
+            "default": 30,
+            "minimum": 1,
+            "maximum": 3600
+          },
+          "welcomeEnabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "welcomeReturning": {
+            "type": "boolean",
+            "default": true
+          },
+          "welcomeChannelId": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500,
+            "pattern": "^(?:|[0-9]{17,20})$"
+          },
+          "recruiterRoleId": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500,
+            "pattern": "^(?:|[0-9]{17,20})$"
+          },
+          "recruitLobbyId": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500,
+            "pattern": "^(?:|[0-9]{17,20})$"
+          },
+          "rulesChannelId": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500,
+            "pattern": "^(?:|[0-9]{17,20})$"
+          },
+          "guidebookUrl": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500
+          },
+          "welcomeThumbnailUrl": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500
+          },
+          "welcomeBannerUrl": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500
+          },
+          "welcomeTemplate": {
+            "type": "string",
+            "default": "**From the 6MD recruitment team,**\nHey {member}, welcome to **{server}**! Sit tight and {recruiter_role} will give you an introduction. Questions? Visit {recruit_lobby}. [Guidebook]({guidebook_url}) | Rules: {rules_channel}",
+            "maxLength": 1800
+          },
+          "announcementsEnabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "trainingNotificationChannelId": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500,
+            "pattern": "^(?:|[0-9]{17,20})$"
+          },
+          "promotionNotificationChannelId": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500,
+            "pattern": "^(?:|[0-9]{17,20})$"
+          },
+          "announcementChannelId": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500,
+            "pattern": "^(?:|[0-9]{17,20})$"
+          },
+          "allowEveryoneMention": {
+            "type": "boolean",
+            "default": false
+          },
+          "mentionRoleIds": {
+            "type": "array",
+            "default": [],
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9]{17,20}$"
+            }
+          },
+          "announcementTemplate": {
+            "type": "string",
+            "default": "{orbat} ORBAT is out!",
+            "maxLength": 1800
+          },
+          "signupEnabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "availabilityEnabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "updateBatchSeconds": {
+            "type": "integer",
+            "default": 5,
+            "minimum": 1,
+            "maximum": 300
+          },
+          "availableColor": {
+            "type": "string",
+            "default": "#334155",
+            "maxLength": 500,
+            "pattern": "^#[0-9a-fA-F]{6}$"
+          },
+          "partialColor": {
+            "type": "string",
+            "default": "#92400e",
+            "maxLength": 500,
+            "pattern": "^#[0-9a-fA-F]{6}$"
+          },
+          "fullColor": {
+            "type": "string",
+            "default": "#166534",
+            "maxLength": 500,
+            "pattern": "^#[0-9a-fA-F]{6}$"
+          },
+          "honeypotEnabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "honeypotChannelId": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500,
+            "pattern": "^(?:|[0-9]{17,20})$"
+          },
+          "membershipRoleIds": {
+            "type": "array",
+            "default": [],
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9]{17,20}$"
+            }
+          },
+          "exemptRoleIds": {
+            "type": "array",
+            "default": [],
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9]{17,20}$"
+            }
+          },
+          "exemptUserIds": {
+            "type": "array",
+            "default": [],
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9]{17,20}$"
+            }
+          },
+          "timeoutHours": {
+            "type": "integer",
+            "default": 24,
+            "minimum": 24,
+            "maximum": 672
+          },
+          "staffLogChannelId": {
+            "type": "string",
+            "default": "",
+            "maxLength": 500,
+            "pattern": "^(?:|[0-9]{17,20})$"
+          },
+          "nicknameSync": {
+            "type": "boolean",
+            "default": false
+          },
+          "rankRoleSync": {
+            "type": "boolean",
+            "default": false
+          },
+          "nicknameFormat": {
+            "type": "string",
+            "default": "[{rank}] {name}",
+            "maxLength": 500
+          },
+          "syncExemptUserIds": {
+            "type": "array",
+            "default": [],
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9]{17,20}$"
+            }
+          },
+          "pollSeconds": {
+            "type": "integer",
+            "default": 60,
+            "minimum": 10,
+            "maximum": 3600
+          },
+          "freshnessSeconds": {
+            "type": "integer",
+            "default": 900,
+            "minimum": 60,
+            "maximum": 86400
+          },
+          "heartbeatSeconds": {
+            "type": "integer",
+            "default": 60,
+            "minimum": 10,
+            "maximum": 300
+          },
+          "reconcileSeconds": {
+            "type": "integer",
+            "default": 3600,
+            "minimum": 60,
+            "maximum": 86400
+          },
+          "requestTimeoutSeconds": {
+            "type": "integer",
+            "default": 30,
+            "minimum": 5,
+            "maximum": 120
+          },
+          "retryDelays": {
+            "type": "string",
+            "default": "5,15,60,300,900",
+            "maxLength": 500,
+            "pattern": "^[0-9]+(,[0-9]+){4}$"
+          },
+          "retryJitterSeconds": {
+            "type": "integer",
+            "default": 2,
+            "minimum": 0,
+            "maximum": 60
+          },
+          "menus": {
+            "type": "array",
+            "maxItems": 25,
+            "default": [],
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100,
+                  "pattern": "\\S"
+                },
+                "description": {
+                  "type": "string",
+                  "maxLength": 1000
+                },
+                "channelId": {
+                  "type": "string",
+                  "pattern": "^[0-9]{17,20}$"
+                },
+                "singleChoice": {
+                  "type": "boolean"
+                },
+                "entries": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 20,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "emoji": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100,
+                        "pattern": "\\S"
+                      },
+                      "label": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100,
+                        "pattern": "\\S"
+                      },
+                      "roleId": {
+                        "type": "string",
+                        "pattern": "^[0-9]{17,20}$"
+                      }
+                    },
+                    "required": [
+                      "emoji",
+                      "label",
+                      "roleId"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "description",
+                "channelId",
+                "singleChoice",
+                "entries"
+              ]
+            }
+          }
+        },
         "required": [
           "guildId",
           "websiteUrl",
@@ -6800,6 +7553,8 @@
           "guidebookUrl",
           "welcomeTemplate",
           "announcementsEnabled",
+          "trainingNotificationChannelId",
+          "promotionNotificationChannelId",
           "announcementChannelId",
           "allowEveryoneMention",
           "mentionRoleIds",
@@ -6830,359 +7585,16 @@
           "retryJitterSeconds",
           "menus"
         ],
-        "properties": {
-          "guildId": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Discord server ID",
-            "default": ""
-          },
-          "websiteUrl": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Website URL",
-            "default": ""
-          },
-          "defaultRoleIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "pattern": "^[0-9]{17,20}$"
-            },
-            "maxItems": 100,
-            "uniqueItems": true,
-            "description": "Default join roles",
-            "default": []
-          },
-          "joinRetryFirstSeconds": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 3600,
-            "description": "First join-role retry delay (seconds)",
-            "default": 10
-          },
-          "joinRetrySecondSeconds": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 3600,
-            "description": "Second retry delay (seconds)",
-            "default": 30
-          },
-          "welcomeEnabled": {
-            "type": "boolean",
-            "description": "Welcome members on joining",
-            "default": false
-          },
-          "welcomeReturning": {
-            "type": "boolean",
-            "description": "Welcome returning members",
-            "default": true
-          },
-          "welcomeChannelId": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Welcome channel",
-            "default": ""
-          },
-          "recruiterRoleId": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Recruiter role",
-            "default": ""
-          },
-          "recruitLobbyId": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Recruitment lobby channel",
-            "default": ""
-          },
-          "rulesChannelId": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Rules channel",
-            "default": ""
-          },
-          "guidebookUrl": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Guidebook URL",
-            "default": ""
-          },
-          "welcomeTemplate": {
-            "type": "string",
-            "maxLength": 1800,
-            "description": "Welcome message",
-            "default": "**From the 6MD recruitment team,**\nHey {member}, welcome to **{server}**! Sit tight and {recruiter_role} will give you an introduction. Questions? Visit {recruit_lobby}. [Guidebook]({guidebook_url}) | Rules: {rules_channel}"
-          },
-          "announcementsEnabled": {
-            "type": "boolean",
-            "description": "Enable mission announcements",
-            "default": false
-          },
-          "announcementChannelId": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Mission channel",
-            "default": ""
-          },
-          "allowEveryoneMention": {
-            "type": "boolean",
-            "description": "Allow an explicit everyone ping",
-            "default": false
-          },
-          "mentionRoleIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "pattern": "^[0-9]{17,20}$"
-            },
-            "maxItems": 100,
-            "uniqueItems": true,
-            "description": "Allowed mention roles",
-            "default": []
-          },
-          "announcementTemplate": {
-            "type": "string",
-            "maxLength": 1800,
-            "description": "Default mission message ({orbat})",
-            "default": "{orbat} ORBAT is out!"
-          },
-          "signupEnabled": {
-            "type": "boolean",
-            "description": "Enable Discord signup buttons",
-            "default": true
-          },
-          "availabilityEnabled": {
-            "type": "boolean",
-            "description": "Enable availability buttons",
-            "default": true
-          },
-          "updateBatchSeconds": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 300,
-            "description": "Roster refresh batching (seconds)",
-            "default": 5
-          },
-          "availableColor": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Empty slot color",
-            "default": "#334155"
-          },
-          "partialColor": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Partially filled slot color",
-            "default": "#92400e"
-          },
-          "fullColor": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Assigned slot color",
-            "default": "#166534"
-          },
-          "honeypotEnabled": {
-            "type": "boolean",
-            "description": "Enable honeypot enforcement",
-            "default": false
-          },
-          "honeypotChannelId": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Honeypot channel",
-            "default": ""
-          },
-          "membershipRoleIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "pattern": "^[0-9]{17,20}$"
-            },
-            "maxItems": 100,
-            "uniqueItems": true,
-            "description": "Membership roles (Regulars, Retired, Friend of Group, Joint-operations)",
-            "default": []
-          },
-          "exemptRoleIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "pattern": "^[0-9]{17,20}$"
-            },
-            "maxItems": 100,
-            "uniqueItems": true,
-            "description": "Exempt roles",
-            "default": []
-          },
-          "exemptUserIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "pattern": "^[0-9]{17,20}$"
-            },
-            "maxItems": 100,
-            "uniqueItems": true,
-            "description": "Exempt Discord users",
-            "default": []
-          },
-          "timeoutHours": {
-            "type": "integer",
-            "minimum": 24,
-            "maximum": 672,
-            "description": "Timeout duration (hours)",
-            "default": 24
-          },
-          "staffLogChannelId": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Staff log channel",
-            "default": ""
-          },
-          "nicknameSync": {
-            "type": "boolean",
-            "description": "Synchronize names",
-            "default": false
-          },
-          "rankRoleSync": {
-            "type": "boolean",
-            "description": "Synchronize rank roles",
-            "default": false
-          },
-          "nicknameFormat": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Discord nickname format",
-            "default": "[{rank}] {name}"
-          },
-          "syncExemptUserIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "pattern": "^[0-9]{17,20}$"
-            },
-            "maxItems": 100,
-            "uniqueItems": true,
-            "description": "Synchronization-exempt users",
-            "default": []
-          },
-          "pollSeconds": {
-            "type": "integer",
-            "minimum": 10,
-            "maximum": 3600,
-            "description": "Configuration polling (seconds)",
-            "default": 60
-          },
-          "freshnessSeconds": {
-            "type": "integer",
-            "minimum": 60,
-            "maximum": 86400,
-            "description": "Offline configuration lifetime (seconds)",
-            "default": 900
-          },
-          "heartbeatSeconds": {
-            "type": "integer",
-            "minimum": 10,
-            "maximum": 300,
-            "description": "Heartbeat interval (seconds)",
-            "default": 60
-          },
-          "reconcileSeconds": {
-            "type": "integer",
-            "minimum": 60,
-            "maximum": 86400,
-            "description": "Reconciliation interval (seconds)",
-            "default": 3600
-          },
-          "requestTimeoutSeconds": {
-            "type": "integer",
-            "minimum": 5,
-            "maximum": 120,
-            "description": "API request timeout (seconds)",
-            "default": 30
-          },
-          "retryDelays": {
-            "type": "string",
-            "maxLength": 500,
-            "description": "Retry delays in seconds (five comma-separated values)",
-            "default": "5,15,60,300,900"
-          },
-          "retryJitterSeconds": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 60,
-            "description": "Maximum added retry jitter (seconds)",
-            "default": 2
-          },
-          "menus": {
-            "type": "array",
-            "maxItems": 25,
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "id",
-                "title",
-                "description",
-                "channelId",
-                "singleChoice",
-                "entries"
-              ],
-              "properties": {
-                "id": {
-                  "type": "string",
-                  "pattern": "^[a-zA-Z0-9_-]{1,64}$"
-                },
-                "title": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 100
-                },
-                "description": {
-                  "type": "string",
-                  "maxLength": 1000
-                },
-                "channelId": {
-                  "type": "string",
-                  "pattern": "^[0-9]{17,20}$"
-                },
-                "singleChoice": {
-                  "type": "boolean"
-                },
-                "entries": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 20,
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                      "emoji",
-                      "label",
-                      "roleId"
-                    ],
-                    "properties": {
-                      "emoji": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100
-                      },
-                      "label": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 100
-                      },
-                      "roleId": {
-                        "type": "string",
-                        "pattern": "^[0-9]{17,20}$"
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
+        "x-semantic-rules": [
+          "URLs must be HTTP(S) without credentials",
+          "Welcome images require HTTPS when set",
+          "Snowflakes fit an unsigned 64-bit integer",
+          "Five retry delays are each 1\u201386400 seconds",
+          "Nickname format contains {rank} and {name}",
+          "Freshness covers polling",
+          "Menu/category/emoji/role uniqueness and protected-role separation",
+          "Enabled features require guild, website and their destinations"
+        ]
       },
       "DiscordRetention": {
         "type": "object",
@@ -7231,7 +7643,9 @@
               "join.retry",
               "announcement.repost",
               "bulk.preview",
-              "bulk.execute"
+              "bulk.execute",
+              "moderation.retry",
+              "cleanup.retry"
             ]
           },
           "status": {
@@ -7305,7 +7719,9 @@
               "join.retry",
               "announcement.repost",
               "bulk.preview",
-              "bulk.execute"
+              "bulk.execute",
+              "moderation.retry",
+              "cleanup.retry"
             ]
           },
           "status": {
@@ -7463,6 +7879,22 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "releaseRequestedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "executionVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "executionPending": {
+            "type": "boolean",
+            "default": false
           }
         },
         "required": [
@@ -7480,7 +7912,10 @@
           "releasedAt",
           "cleanup",
           "createdAt",
-          "updatedAt"
+          "updatedAt",
+          "releaseRequestedAt",
+          "executionVersion",
+          "executionPending"
         ]
       },
       "DiscordEvidence": {
@@ -7622,7 +8057,7 @@
           "schemaVersion": {
             "type": "integer",
             "enum": [
-              1
+              2
             ]
           },
           "retention": {
@@ -7718,7 +8153,10 @@
             "pattern": "^[0-9]{17,20}$"
           },
           "username": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "maxLength": 50
           },
           "nameRevision": {

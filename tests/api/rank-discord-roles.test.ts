@@ -131,3 +131,13 @@ it('allows rank mappings for a different role when a reaction menu exists', asyn
   mocks.db.discordIntegration.findUnique.mockResolvedValue({ settings: { settings: { guildId, menus: [{ entries: [{ roleId: '345678901234567890' }] }] } } });
   expect((await PATCH(req('PATCH', { discordRoleId, isActive: true }), ctx())).status).toBe(200);
 });
+
+
+it('rejects activating a default join role as a rank, but allows inactive mappings and other guilds', async () => {
+  mocks.db.discordIntegration.findUnique.mockResolvedValue({settings: {settings: {guildId, menus: [], defaultRoleIds: [discordRoleId]}}});
+  expect((await PATCH(req('PATCH', {isActive: true}), ctx())).status).toBe(422);
+  expect(mocks.db.rankDiscordRole.update).not.toHaveBeenCalled();
+  expect(mocks.db.apiAuditLog.create).not.toHaveBeenCalled();
+  expect((await PATCH(req('PATCH', {discordRoleId, isActive: false}), ctx())).status).toBe(200);
+  expect((await PATCH(req('PATCH', {discordRoleId, isActive: true}, false, 'guildId=345678901234567890'), ctx())).status).toBe(200);
+});

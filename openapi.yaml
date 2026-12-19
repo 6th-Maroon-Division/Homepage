@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: 6MD Management Platform API
   description: |
-    Web application API for managing Arma 3 unit operations, signups, attendance, ranks, 
+    Web application API for managing Arma 3 unit operations, signups, attendance, ranks,
     training progression, and admin workflows for the 6th Maroon Division.
   version: 1.0.0
   contact:
@@ -12783,7 +12783,7 @@ paths:
       summary: Create or partially update a Discord rank-role mapping
       description: Requires rank:edit for session users. Active database bot tokens act as superadmin. Guild identity belongs
         in the required query parameter, not the body. Missing rank returns 404; creation without discordRoleId returns
-        422; conflicting rank/guild creation returns 409. Successful mutation and audit record commit together. Returns
+        422; conflicting rank/guild creation returns 409. Activating a role used by reaction menus or default join assignments in the configured guild returns 422; inactive mappings remain permitted. Successful mutation and audit record commit together. Returns
         200 for both creation and update.
       security:
         - sessionCookie: []
@@ -15112,18 +15112,20 @@ paths:
       summary: Patch user operation availability
       tags:
         - Signups
-      description: Self or live orbat:edit hierarchy. GET returns null when absent and audits other-user reads. PATCH upserts
-        the full note with status required; omitted reason/minute values reset to null. late_unsure requires at least
-        one nonnegative minute estimate. Other statuses clear minute values. Reason trims and is limited to 500
-        characters. DELETE missing note returns404. Staff may modify past operations; other callers respect cutoff.
-        Mutation audit redacts reasons and commits with outbox. Unknown/repeated query parameters are rejected. All
-        timestamps are UTC ISO strings. Active database bots use superadmin permissions; invalid explicit authorization
-        never falls back to a session.
+      description: Self or live orbat:edit hierarchy. PATCH replaces the full note; omitted reason/minute values reset to null. late_unsure requires a nonnegative minute estimate; other statuses clear estimates. Reason trims to at most 500 characters. Staff may modify past operations; other callers respect cutoff. Optional Idempotency-Key (1–200 nonblank characters) saves an actor-scoped receipt atomically with mutation, audit and outbox for 24 hours. An identical replay rechecks current target access and returns the original response without changing newer notes or emitting another event, including DELETE after note recreation. Reusing the key for another operation, target or payload returns 409. Missing notes on a first DELETE return 404. After receipt expiry reconcile current state before retrying uncertain requests. GET is unaffected; timestamps are UTC ISO strings.
       security:
         - sessionCookie: []
         - secureSessionCookie: []
         - apiKey: []
       parameters:
+        - in: header
+          name: Idempotency-Key
+          required: false
+          description: Optional actor-scoped receipt key. Replay identical mutations within 24 hours; do not retry an uncertain request beyond that window without reconciliation.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
         - name: id
           in: path
           required: true
@@ -15251,18 +15253,20 @@ paths:
       summary: Delete user operation availability
       tags:
         - Signups
-      description: Self or live orbat:edit hierarchy. GET returns null when absent and audits other-user reads. PATCH upserts
-        the full note with status required; omitted reason/minute values reset to null. late_unsure requires at least
-        one nonnegative minute estimate. Other statuses clear minute values. Reason trims and is limited to 500
-        characters. DELETE missing note returns404. Staff may modify past operations; other callers respect cutoff.
-        Mutation audit redacts reasons and commits with outbox. Unknown/repeated query parameters are rejected. All
-        timestamps are UTC ISO strings. Active database bots use superadmin permissions; invalid explicit authorization
-        never falls back to a session.
+      description: Self or live orbat:edit hierarchy. PATCH replaces the full note; omitted reason/minute values reset to null. late_unsure requires a nonnegative minute estimate; other statuses clear estimates. Reason trims to at most 500 characters. Staff may modify past operations; other callers respect cutoff. Optional Idempotency-Key (1–200 nonblank characters) saves an actor-scoped receipt atomically with mutation, audit and outbox for 24 hours. An identical replay rechecks current target access and returns the original response without changing newer notes or emitting another event, including DELETE after note recreation. Reusing the key for another operation, target or payload returns 409. Missing notes on a first DELETE return 404. After receipt expiry reconcile current state before retrying uncertain requests. GET is unaffected; timestamps are UTC ISO strings.
       security:
         - sessionCookie: []
         - secureSessionCookie: []
         - apiKey: []
       parameters:
+        - in: header
+          name: Idempotency-Key
+          required: false
+          description: Optional actor-scoped receipt key. Replay identical mutations within 24 hours; do not retry an uncertain request beyond that window without reconciliation.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
         - name: id
           in: path
           required: true
@@ -19366,7 +19370,7 @@ paths:
       tags:
         - Discord integration
       summary: Replace Discord behavioral configuration
-      description: Requires discord:configure. Full settings snapshot and current revision required. Server identity cannot change after initial configuration. Reaction roles cannot overlap membership, default, exemption, recruiter, or active rank roles. Retention uses its dedicated endpoint.
+      description: Requires discord:configure. Full settings snapshot and current revision required. Server identity cannot change after initial configuration. Reaction roles cannot overlap membership, default, exemption, recruiter, or active rank roles. Default join roles also cannot overlap active rank mappings (422). Retention uses its dedicated endpoint.
       security:
         - sessionCookie: []
         - secureSessionCookie: []
@@ -20470,13 +20474,20 @@ paths:
   /discord/cases/{id}:
     patch:
       tags:
-        - Discord integration
+      - Discord integration
       summary: Report moderation enforcement and cleanup
-      description: Bot token only. Cannot punish an exempt or released case, or regress an applied case to failed. Applied timeouts require appliedAt and timeoutUntil, validating the configured minimum duration from actual execution. Cleanup contains counts and up to 500 per-message status/error records, never message content. Cleanup-only reports (without status, appliedAt or timeoutUntil) are accepted even after early release and cannot change punishment state. Empty updates are rejected; punishment timestamps require status. Cleanup-only updates omit status and cannot supply punishment timestamps; they remain valid after timeout release without changing releasedAt, timeoutUntil or status.
+      description: Bot token only. Cannot punish an exempt or released case, or regress an applied case to failed. Applied timeouts
+        require appliedAt and timeoutUntil, validating the configured minimum duration from actual execution. Cleanup contains
+        counts and up to 500 per-message status/error records, never message content. Cleanup-only reports (without status, appliedAt
+        or timeoutUntil) are accepted even after early release and cannot change punishment state. Empty updates are rejected;
+        punishment timestamps require status. Cleanup-only updates omit status and cannot supply punishment timestamps; they remain
+        valid after timeout release without changing releasedAt, timeoutUntil or status. Applied punishment requires the owning
+        executionToken; a definitive failed execution settles its reservation. An unresolved write must never be reported as failed
+        solely because of elapsed time. Cleanup-only reports remain independent of release.
       security:
-        - apiKey: []
+      - apiKey: []
       responses:
-        "200":
+        '200':
           description: Success
           content:
             application/json:
@@ -20485,55 +20496,55 @@ paths:
                 additionalProperties: false
                 properties:
                   data:
-                    $ref: "#/components/schemas/DiscordCase"
+                    $ref: '#/components/schemas/DiscordCase'
                   meta:
                     type: object
                     additionalProperties: true
                 required:
-                  - data
-                  - meta
-        "400":
+                - data
+                - meta
+        '400':
           description: Invalid request
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "401":
+                $ref: '#/components/schemas/ApiFailure'
+        '401':
           description: Authentication required
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "403":
+                $ref: '#/components/schemas/ApiFailure'
+        '403':
           description: Missing permission or bot-only restriction
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "404":
+                $ref: '#/components/schemas/ApiFailure'
+        '404':
           description: Resource not found
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "409":
+                $ref: '#/components/schemas/ApiFailure'
+        '409':
           description: Concurrent revision or state conflict
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "422":
+                $ref: '#/components/schemas/ApiFailure'
+        '422':
           description: Validation failed
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
+                $ref: '#/components/schemas/ApiFailure'
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       requestBody:
         required: true
         content:
@@ -20545,8 +20556,8 @@ paths:
                 status:
                   type: string
                   enum:
-                    - applied
-                    - failed
+                  - applied
+                  - failed
                 appliedAt:
                   type: string
                   format: date-time
@@ -20588,40 +20599,43 @@ paths:
                           status:
                             type: string
                             enum:
-                              - captured
-                              - deleted
-                              - inaccessible
-                              - failed
+                            - captured
+                            - deleted
+                            - inaccessible
+                            - failed
                           errorCode:
                             type: string
                             maxLength: 80
                             pattern: ^[-a-z_0-9]+$
                         required:
-                          - messageId
-                          - status
+                        - messageId
+                        - status
                   required: []
+                executionToken:
+                  type: string
+                  maxLength: 100
               anyOf:
-                - required:
-                    - status
-                - required:
-                    - cleanup
-                  not:
-                    anyOf:
-                      - required:
-                          - appliedAt
-                      - required:
-                          - timeoutUntil
+              - required:
+                - status
+              - required:
+                - cleanup
+                not:
+                  anyOf:
+                  - required:
+                    - appliedAt
+                  - required:
+                    - timeoutUntil
     get:
       tags:
-        - Discord integration
+      - Discord integration
       summary: Read a moderation case
       description: Requires moderation-view, timeout-release, or evidence-view. No evidence content returned.
       security:
-        - sessionCookie: []
-        - secureSessionCookie: []
-        - apiKey: []
+      - sessionCookie: []
+      - secureSessionCookie: []
+      - apiKey: []
       responses:
-        "200":
+        '200':
           description: Success
           content:
             application/json:
@@ -20630,69 +20644,72 @@ paths:
                 additionalProperties: false
                 properties:
                   data:
-                    $ref: "#/components/schemas/DiscordCase"
+                    $ref: '#/components/schemas/DiscordCase'
                   meta:
                     type: object
                     additionalProperties: true
                 required:
-                  - data
-                  - meta
-        "400":
+                - data
+                - meta
+        '400':
           description: Invalid request
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "401":
+                $ref: '#/components/schemas/ApiFailure'
+        '401':
           description: Unauthenticated
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "403":
+                $ref: '#/components/schemas/ApiFailure'
+        '403':
           description: Forbidden
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "404":
+                $ref: '#/components/schemas/ApiFailure'
+        '404':
           description: Not found
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "409":
+                $ref: '#/components/schemas/ApiFailure'
+        '409':
           description: State conflict
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "422":
+                $ref: '#/components/schemas/ApiFailure'
+        '422':
           description: Validation failed
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
+                $ref: '#/components/schemas/ApiFailure'
       parameters:
-        - in: path
-          name: id
-          required: true
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 2147483647
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
   /discord/cases/{id}/release:
     post:
       tags:
-        - Discord integration
+      - Discord integration
       summary: Request early timeout release
-      description: Requires discord:timeout_release. Queues a deduplicated release for an unexpired timeout. Website marks release only after executor acknowledgement. No extra moderation-view permission required.
+      description: Requires discord:timeout_release. Queues a deduplicated release for an unexpired timeout. Website marks release
+        only after executor acknowledgement. No extra moderation-view permission required. Queuing atomically persists releaseRequestedAt
+        and advances executionVersion, blocking new punishment dispatch. Outstanding reservations must settle before clearing
+        Discord or confirming release. Reservations never automatically expire.
       security:
-        - sessionCookie: []
-        - secureSessionCookie: []
-        - apiKey: []
+      - sessionCookie: []
+      - secureSessionCookie: []
+      - apiKey: []
       responses:
-        "202":
+        '202':
           description: Success
           content:
             application/json:
@@ -20701,55 +20718,55 @@ paths:
                 additionalProperties: false
                 properties:
                   data:
-                    $ref: "#/components/schemas/DiscordCommand"
+                    $ref: '#/components/schemas/DiscordCommand'
                   meta:
                     type: object
                     additionalProperties: true
                 required:
-                  - data
-                  - meta
-        "400":
+                - data
+                - meta
+        '400':
           description: Invalid request
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "401":
+                $ref: '#/components/schemas/ApiFailure'
+        '401':
           description: Authentication required
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "403":
+                $ref: '#/components/schemas/ApiFailure'
+        '403':
           description: Missing permission or bot-only restriction
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "404":
+                $ref: '#/components/schemas/ApiFailure'
+        '404':
           description: Resource not found
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "409":
+                $ref: '#/components/schemas/ApiFailure'
+        '409':
           description: Concurrent revision or state conflict
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
-        "422":
+                $ref: '#/components/schemas/ApiFailure'
+        '422':
           description: Validation failed
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ApiFailure"
+                $ref: '#/components/schemas/ApiFailure'
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
       requestBody:
         required: true
         content:
@@ -20767,7 +20784,7 @@ paths:
                   maxLength: 500
                   description: Optional nonblank reason retained with the release command.
               required:
-                - requestKey
+              - requestKey
   /discord/evidence:
     get:
       tags:
@@ -21086,7 +21103,7 @@ paths:
       tags:
         - Discord integration
       summary: Renew an active command lease
-      description: Bot token only. Matching claim, generation and bot identity must still own an unexpired running lease. Renews for five minutes. Renew during long retry delays; an expired lease requires reconciliation and reclaim.
+      description: Bot token only. Matching claim, generation and bot identity must own an unexpired running lease. Serializable renewal rechecks current requester action permissions (including ORBAT edit or join retry grants), join configuration and ban guards, timeout release state, reviewed bulk validity and announcement supersession. Invalid work is durably cancelled and renewal returns 409. Valid work renews for five minutes. Workers must stop effects on refusal, including during long retry delays. This is authorization at renewal time, not an atomic transaction with Discord; completion receipts still report already-performed effects under the existing claim rules.
       security:
         - apiKey: []
       responses:
@@ -21809,7 +21826,7 @@ paths:
       tags:
         - Discord integration
       summary: Update linked member availability
-      description: Bot token only. Uses linked member identity and canonical website rules without staff deadline exceptions. Feature must be enabled. Absence does not implicitly cancel a signup.
+      description: Bot token only. Uses the currently linked member identity and canonical website rules without staff deadline exceptions. Feature must be enabled. Absence does not implicitly cancel a signup. Optional Idempotency-Key enables the canonical 24-hour availability receipt; identical replay returns the original response without overwriting newer edits or deleting a recreated note. Current link and target access are rechecked. Conflicting reuse returns 409; receipt scope is the linked website user, matching signup interactions. Reconcile uncertain requests beyond the receipt window.
       security:
         - apiKey: []
       responses:
@@ -21867,6 +21884,14 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiFailure"
       parameters:
+        - in: header
+          name: Idempotency-Key
+          required: false
+          description: Optional actor-scoped receipt key. Replay identical mutations within 24 hours; do not retry an uncertain request beyond that window without reconciliation.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
         - name: discordId
           in: path
           required: true
@@ -21914,7 +21939,7 @@ paths:
       tags:
         - Discord integration
       summary: Clear linked member availability
-      description: Bot token only. Uses linked member identity and canonical website rules without staff deadline exceptions. Feature must be enabled. Absence does not implicitly cancel a signup.
+      description: Bot token only. Uses the currently linked member identity and canonical website rules without staff deadline exceptions. Feature must be enabled. Absence does not implicitly cancel a signup. Optional Idempotency-Key enables the canonical 24-hour availability receipt; identical replay returns the original response without overwriting newer edits or deleting a recreated note. Current link and target access are rechecked. Conflicting reuse returns 409; receipt scope is the linked website user, matching signup interactions. Reconcile uncertain requests beyond the receipt window.
       security:
         - apiKey: []
       responses:
@@ -21972,6 +21997,14 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiFailure"
       parameters:
+        - in: header
+          name: Idempotency-Key
+          required: false
+          description: Optional actor-scoped receipt key. Replay identical mutations within 24 hours; do not retry an uncertain request beyond that window without reconciliation.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
         - name: discordId
           in: path
           required: true
@@ -23592,6 +23625,262 @@ paths:
             type: integer
             minimum: 1
             maximum: 2147483647
+  /discord/cases/{id}/execution:
+    post:
+      tags:
+        - Discord integration
+      summary: Reserve or settle moderation execution and prepare timeout release
+      description: "Bot token only. reserve atomically checks current policy, captured
+        fresh member roles, configuration revision, case executionVersion and
+        optional reviewed retry claim. A new reservation permits one dispatch.
+        Replays return replay=true and must never dispatch again. settle certifies a
+        definite rejection with no remote effect, never an uncertain timeout.
+        Applied outcomes use the case PATCH and matching executionToken. release
+        validates an active timeout.release claim and refuses while a reservation is
+        unresolved. Reservations have no automatic expiry: uncertainty blocks
+        release until reconciled; stop old bot processes before upgrading."
+      security:
+        - apiKey: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      token:
+                        type: string
+                        minLength: 1
+                        maxLength: 150
+                      version:
+                        type: integer
+                        minimum: 1
+                        maximum: 2147483647
+                      replay:
+                        type: boolean
+                      settled:
+                        type: boolean
+                      allowed:
+                        type: boolean
+                  meta:
+                    type: object
+                    additionalProperties: true
+                required:
+                  - data
+                  - meta
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiFailure"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiFailure"
+        "403":
+          description: Missing permission or bot-only restriction
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiFailure"
+        "404":
+          description: Resource not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiFailure"
+        "409":
+          description: Concurrent revision or state conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiFailure"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiFailure"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                action:
+                  type: string
+                  enum:
+                    - reserve
+                    - settle
+                    - release
+                requestKey:
+                  type: string
+                  pattern: ^[-a-zA-Z0-9_:]{8,150}$
+                version:
+                  source: id001
+                configRevision:
+                  source: id001
+                roleIds:
+                  type: array
+                  maxItems: 250
+                  items:
+                    type: string
+                    pattern: ^[0-9]{17,20}$
+                token:
+                  source: id002
+                commandId:
+                  type:
+                    - integer
+                    - "null"
+                  minimum: 1
+                claimToken:
+                  type:
+                    - string
+                    - "null"
+                  maxLength: 150
+                generation:
+                  source: id003
+              required:
+                - action
+              oneOf:
+                - properties:
+                    action:
+                      const: reserve
+                  required:
+                    - requestKey
+                    - version
+                    - configRevision
+                    - roleIds
+                - properties:
+                    action:
+                      const: settle
+                  required:
+                    - token
+                - properties:
+                    action:
+                      const: release
+                  required:
+                    - commandId
+                    - claimToken
+                    - generation
+  /discord/cases/{id}/retry:
+    post:
+      tags:
+        - Discord integration
+      summary: Queue a reviewed moderation or cleanup retry
+      description: Staff session only; bot credentials cannot create their own
+        reviewed retries. Requires discord:configure and discord:retry. Review
+        current case executionVersion. Only unreleased failed punishments or
+        incomplete cleanup may be retried. Unresolved executions, stale reviews and
+        duplicate active retries return 409. Punishment retries advance
+        executionVersion without authorizing automatic dispatch; the bot must hold
+        the reviewed command claim and reserve against current policy. Cleanup
+        retains the original occurredAt minus 30 minutes and never changes
+        punishment or release state. Generic command retry is forbidden; failures
+        require a new review.
+      security:
+        - sessionCookie: []
+        - secureSessionCookie: []
+      responses:
+        "202":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  data:
+                    $ref: "#/components/schemas/DiscordCommand"
+                  meta:
+                    type: object
+                    additionalProperties: true
+                required:
+                  - data
+                  - meta
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiFailure"
+        "401":
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiFailure"
+        "403":
+          description: Missing permission or bot-only restriction
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiFailure"
+        "404":
+          description: Resource not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiFailure"
+        "409":
+          description: Concurrent revision or state conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiFailure"
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiFailure"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                requestKey:
+                  type: string
+                  pattern: ^[-a-zA-Z0-9_]{8,100}$
+                action:
+                  type: string
+                  enum:
+                    - punishment
+                    - cleanup
+                version:
+                  type: integer
+                  minimum: 1
+                  maximum: 2147483647
+              required:
+                - requestKey
+                - action
+                - version
 components:
   securitySchemes:
     bearerAuth:
@@ -23616,9 +23905,325 @@ components:
       name: __Secure-next-auth.session-token
       description: Production HTTPS session cookie. Alternative to the development cookie and bot bearer token.
   schemas:
+    TrainingCancellationPayload:
+      type: object
+      additionalProperties: true
+      properties:
+        sessionId:
+          type: integer
+          minimum: 1
+        version:
+          type: string
+          format: date-time
+        recipients:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              userId:
+                type: integer
+                minimum: 1
+              trainingRequestId:
+                type:
+                - integer
+                - 'null'
+                minimum: 1
+            required:
+            - userId
+            - trainingRequestId
+      required:
+      - sessionId
+      - version
+      - recipients
     DiscordSettings:
       type: object
       additionalProperties: false
+      properties:
+        guildId:
+          type: string
+          default: ""
+          maxLength: 500
+          pattern: ^(?:|[0-9]{17,20})$
+        websiteUrl:
+          type: string
+          default: ""
+          maxLength: 500
+        defaultRoleIds:
+          type: array
+          default: []
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[0-9]{17,20}$
+        joinRetryFirstSeconds:
+          type: integer
+          default: 10
+          minimum: 1
+          maximum: 3600
+        joinRetrySecondSeconds:
+          type: integer
+          default: 30
+          minimum: 1
+          maximum: 3600
+        welcomeEnabled:
+          type: boolean
+          default: false
+        welcomeReturning:
+          type: boolean
+          default: true
+        welcomeChannelId:
+          type: string
+          default: ""
+          maxLength: 500
+          pattern: ^(?:|[0-9]{17,20})$
+        recruiterRoleId:
+          type: string
+          default: ""
+          maxLength: 500
+          pattern: ^(?:|[0-9]{17,20})$
+        recruitLobbyId:
+          type: string
+          default: ""
+          maxLength: 500
+          pattern: ^(?:|[0-9]{17,20})$
+        rulesChannelId:
+          type: string
+          default: ""
+          maxLength: 500
+          pattern: ^(?:|[0-9]{17,20})$
+        guidebookUrl:
+          type: string
+          default: ""
+          maxLength: 500
+        welcomeThumbnailUrl:
+          type: string
+          default: ""
+          maxLength: 500
+        welcomeBannerUrl:
+          type: string
+          default: ""
+          maxLength: 500
+        welcomeTemplate:
+          type: string
+          default: >-
+            **From the 6MD recruitment team,**
+
+            Hey {member}, welcome to **{server}**! Sit tight and {recruiter_role} will
+            give you an introduction. Questions? Visit {recruit_lobby}.
+            [Guidebook]({guidebook_url}) | Rules: {rules_channel}
+          maxLength: 1800
+        announcementsEnabled:
+          type: boolean
+          default: false
+        trainingNotificationChannelId:
+          type: string
+          default: ""
+          maxLength: 500
+          pattern: ^(?:|[0-9]{17,20})$
+        promotionNotificationChannelId:
+          type: string
+          default: ""
+          maxLength: 500
+          pattern: ^(?:|[0-9]{17,20})$
+        announcementChannelId:
+          type: string
+          default: ""
+          maxLength: 500
+          pattern: ^(?:|[0-9]{17,20})$
+        allowEveryoneMention:
+          type: boolean
+          default: false
+        mentionRoleIds:
+          type: array
+          default: []
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[0-9]{17,20}$
+        announcementTemplate:
+          type: string
+          default: "{orbat} ORBAT is out!"
+          maxLength: 1800
+        signupEnabled:
+          type: boolean
+          default: true
+        availabilityEnabled:
+          type: boolean
+          default: true
+        updateBatchSeconds:
+          type: integer
+          default: 5
+          minimum: 1
+          maximum: 300
+        availableColor:
+          type: string
+          default: "#334155"
+          maxLength: 500
+          pattern: ^#[0-9a-fA-F]{6}$
+        partialColor:
+          type: string
+          default: "#92400e"
+          maxLength: 500
+          pattern: ^#[0-9a-fA-F]{6}$
+        fullColor:
+          type: string
+          default: "#166534"
+          maxLength: 500
+          pattern: ^#[0-9a-fA-F]{6}$
+        honeypotEnabled:
+          type: boolean
+          default: false
+        honeypotChannelId:
+          type: string
+          default: ""
+          maxLength: 500
+          pattern: ^(?:|[0-9]{17,20})$
+        membershipRoleIds:
+          type: array
+          default: []
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[0-9]{17,20}$
+        exemptRoleIds:
+          type: array
+          default: []
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[0-9]{17,20}$
+        exemptUserIds:
+          type: array
+          default: []
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[0-9]{17,20}$
+        timeoutHours:
+          type: integer
+          default: 24
+          minimum: 24
+          maximum: 672
+        staffLogChannelId:
+          type: string
+          default: ""
+          maxLength: 500
+          pattern: ^(?:|[0-9]{17,20})$
+        nicknameSync:
+          type: boolean
+          default: false
+        rankRoleSync:
+          type: boolean
+          default: false
+        nicknameFormat:
+          type: string
+          default: "[{rank}] {name}"
+          maxLength: 500
+        syncExemptUserIds:
+          type: array
+          default: []
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[0-9]{17,20}$
+        pollSeconds:
+          type: integer
+          default: 60
+          minimum: 10
+          maximum: 3600
+        freshnessSeconds:
+          type: integer
+          default: 900
+          minimum: 60
+          maximum: 86400
+        heartbeatSeconds:
+          type: integer
+          default: 60
+          minimum: 10
+          maximum: 300
+        reconcileSeconds:
+          type: integer
+          default: 3600
+          minimum: 60
+          maximum: 86400
+        requestTimeoutSeconds:
+          type: integer
+          default: 30
+          minimum: 5
+          maximum: 120
+        retryDelays:
+          type: string
+          default: 5,15,60,300,900
+          maxLength: 500
+          pattern: ^[0-9]+(,[0-9]+){4}$
+        retryJitterSeconds:
+          type: integer
+          default: 2
+          minimum: 0
+          maximum: 60
+        menus:
+          type: array
+          maxItems: 25
+          default: []
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              id:
+                type: string
+                pattern: ^[a-zA-Z0-9_-]{1,64}$
+              title:
+                type: string
+                minLength: 1
+                maxLength: 100
+                pattern: \S
+              description:
+                type: string
+                maxLength: 1000
+              channelId:
+                type: string
+                pattern: ^[0-9]{17,20}$
+              singleChoice:
+                type: boolean
+              entries:
+                type: array
+                minItems: 1
+                maxItems: 20
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    emoji:
+                      type: string
+                      minLength: 1
+                      maxLength: 100
+                      pattern: \S
+                    label:
+                      type: string
+                      minLength: 1
+                      maxLength: 100
+                      pattern: \S
+                    roleId:
+                      type: string
+                      pattern: ^[0-9]{17,20}$
+                  required:
+                    - emoji
+                    - label
+                    - roleId
+            required:
+              - id
+              - title
+              - description
+              - channelId
+              - singleChoice
+              - entries
       required:
         - guildId
         - websiteUrl
@@ -23634,6 +24239,8 @@ components:
         - guidebookUrl
         - welcomeTemplate
         - announcementsEnabled
+        - trainingNotificationChannelId
+        - promotionNotificationChannelId
         - announcementChannelId
         - allowEveryoneMention
         - mentionRoleIds
@@ -23663,296 +24270,15 @@ components:
         - retryDelays
         - retryJitterSeconds
         - menus
-      properties:
-        guildId:
-          type: string
-          maxLength: 500
-          description: Discord server ID
-          default: ""
-        websiteUrl:
-          type: string
-          maxLength: 500
-          description: Website URL
-          default: ""
-        defaultRoleIds:
-          type: array
-          items:
-            type: string
-            pattern: ^[0-9]{17,20}$
-          maxItems: 100
-          uniqueItems: true
-          description: Default join roles
-          default: []
-        joinRetryFirstSeconds:
-          type: integer
-          minimum: 1
-          maximum: 3600
-          description: First join-role retry delay (seconds)
-          default: 10
-        joinRetrySecondSeconds:
-          type: integer
-          minimum: 1
-          maximum: 3600
-          description: Second retry delay (seconds)
-          default: 30
-        welcomeEnabled:
-          type: boolean
-          description: Welcome members on joining
-          default: false
-        welcomeReturning:
-          type: boolean
-          description: Welcome returning members
-          default: true
-        welcomeChannelId:
-          type: string
-          maxLength: 500
-          description: Welcome channel
-          default: ""
-        recruiterRoleId:
-          type: string
-          maxLength: 500
-          description: Recruiter role
-          default: ""
-        recruitLobbyId:
-          type: string
-          maxLength: 500
-          description: Recruitment lobby channel
-          default: ""
-        rulesChannelId:
-          type: string
-          maxLength: 500
-          description: Rules channel
-          default: ""
-        guidebookUrl:
-          type: string
-          maxLength: 500
-          description: Guidebook URL
-          default: ""
-        welcomeTemplate:
-          type: string
-          maxLength: 1800
-          description: Welcome message
-          default: |-
-            **From the 6MD recruitment team,**
-            Hey {member}, welcome to **{server}**! Sit tight and {recruiter_role} will give you an introduction. Questions? Visit {recruit_lobby}. [Guidebook]({guidebook_url}) | Rules: {rules_channel}
-        announcementsEnabled:
-          type: boolean
-          description: Enable mission announcements
-          default: false
-        announcementChannelId:
-          type: string
-          maxLength: 500
-          description: Mission channel
-          default: ""
-        allowEveryoneMention:
-          type: boolean
-          description: Allow an explicit everyone ping
-          default: false
-        mentionRoleIds:
-          type: array
-          items:
-            type: string
-            pattern: ^[0-9]{17,20}$
-          maxItems: 100
-          uniqueItems: true
-          description: Allowed mention roles
-          default: []
-        announcementTemplate:
-          type: string
-          maxLength: 1800
-          description: Default mission message ({orbat})
-          default: "{orbat} ORBAT is out!"
-        signupEnabled:
-          type: boolean
-          description: Enable Discord signup buttons
-          default: true
-        availabilityEnabled:
-          type: boolean
-          description: Enable availability buttons
-          default: true
-        updateBatchSeconds:
-          type: integer
-          minimum: 1
-          maximum: 300
-          description: Roster refresh batching (seconds)
-          default: 5
-        availableColor:
-          type: string
-          maxLength: 500
-          description: Empty slot color
-          default: "#334155"
-        partialColor:
-          type: string
-          maxLength: 500
-          description: Partially filled slot color
-          default: "#92400e"
-        fullColor:
-          type: string
-          maxLength: 500
-          description: Assigned slot color
-          default: "#166534"
-        honeypotEnabled:
-          type: boolean
-          description: Enable honeypot enforcement
-          default: false
-        honeypotChannelId:
-          type: string
-          maxLength: 500
-          description: Honeypot channel
-          default: ""
-        membershipRoleIds:
-          type: array
-          items:
-            type: string
-            pattern: ^[0-9]{17,20}$
-          maxItems: 100
-          uniqueItems: true
-          description: Membership roles (Regulars, Retired, Friend of Group, Joint-operations)
-          default: []
-        exemptRoleIds:
-          type: array
-          items:
-            type: string
-            pattern: ^[0-9]{17,20}$
-          maxItems: 100
-          uniqueItems: true
-          description: Exempt roles
-          default: []
-        exemptUserIds:
-          type: array
-          items:
-            type: string
-            pattern: ^[0-9]{17,20}$
-          maxItems: 100
-          uniqueItems: true
-          description: Exempt Discord users
-          default: []
-        timeoutHours:
-          type: integer
-          minimum: 24
-          maximum: 672
-          description: Timeout duration (hours)
-          default: 24
-        staffLogChannelId:
-          type: string
-          maxLength: 500
-          description: Staff log channel
-          default: ""
-        nicknameSync:
-          type: boolean
-          description: Synchronize names
-          default: false
-        rankRoleSync:
-          type: boolean
-          description: Synchronize rank roles
-          default: false
-        nicknameFormat:
-          type: string
-          maxLength: 500
-          description: Discord nickname format
-          default: "[{rank}] {name}"
-        syncExemptUserIds:
-          type: array
-          items:
-            type: string
-            pattern: ^[0-9]{17,20}$
-          maxItems: 100
-          uniqueItems: true
-          description: Synchronization-exempt users
-          default: []
-        pollSeconds:
-          type: integer
-          minimum: 10
-          maximum: 3600
-          description: Configuration polling (seconds)
-          default: 60
-        freshnessSeconds:
-          type: integer
-          minimum: 60
-          maximum: 86400
-          description: Offline configuration lifetime (seconds)
-          default: 900
-        heartbeatSeconds:
-          type: integer
-          minimum: 10
-          maximum: 300
-          description: Heartbeat interval (seconds)
-          default: 60
-        reconcileSeconds:
-          type: integer
-          minimum: 60
-          maximum: 86400
-          description: Reconciliation interval (seconds)
-          default: 3600
-        requestTimeoutSeconds:
-          type: integer
-          minimum: 5
-          maximum: 120
-          description: API request timeout (seconds)
-          default: 30
-        retryDelays:
-          type: string
-          maxLength: 500
-          description: Retry delays in seconds (five comma-separated values)
-          default: 5,15,60,300,900
-        retryJitterSeconds:
-          type: integer
-          minimum: 0
-          maximum: 60
-          description: Maximum added retry jitter (seconds)
-          default: 2
-        menus:
-          type: array
-          maxItems: 25
-          items:
-            type: object
-            additionalProperties: false
-            required:
-              - id
-              - title
-              - description
-              - channelId
-              - singleChoice
-              - entries
-            properties:
-              id:
-                type: string
-                pattern: ^[a-zA-Z0-9_-]{1,64}$
-              title:
-                type: string
-                minLength: 1
-                maxLength: 100
-              description:
-                type: string
-                maxLength: 1000
-              channelId:
-                type: string
-                pattern: ^[0-9]{17,20}$
-              singleChoice:
-                type: boolean
-              entries:
-                type: array
-                minItems: 1
-                maxItems: 20
-                items:
-                  type: object
-                  additionalProperties: false
-                  required:
-                    - emoji
-                    - label
-                    - roleId
-                  properties:
-                    emoji:
-                      type: string
-                      minLength: 1
-                      maxLength: 100
-                    label:
-                      type: string
-                      minLength: 1
-                      maxLength: 100
-                    roleId:
-                      type: string
-                      pattern: ^[0-9]{17,20}$
+      x-semantic-rules:
+        - URLs must be HTTP(S) without credentials
+        - Welcome images require HTTPS when set
+        - Snowflakes fit an unsigned 64-bit integer
+        - Five retry delays are each 1–86400 seconds
+        - Nickname format contains {rank} and {name}
+        - Freshness covers polling
+        - Menu/category/emoji/role uniqueness and protected-role separation
+        - Enabled features require guild, website and their destinations
     DiscordRetention:
       type: object
       additionalProperties: false
@@ -23982,38 +24308,40 @@ components:
         kind:
           type: string
           enum:
-            - menu.publish
-            - welcome.test
-            - sync.all
-            - announcement.publish
-            - announcement.refresh
-            - announcement.reping
-            - timeout.release
-            - join.retry
-            - announcement.repost
-            - bulk.preview
-            - bulk.execute
+          - menu.publish
+          - welcome.test
+          - sync.all
+          - announcement.publish
+          - announcement.refresh
+          - announcement.reping
+          - timeout.release
+          - join.retry
+          - announcement.repost
+          - bulk.preview
+          - bulk.execute
+          - moderation.retry
+          - cleanup.retry
         status:
           type: string
           enum:
-            - pending
-            - running
-            - succeeded
-            - failed
-            - cancelled
+          - pending
+          - running
+          - succeeded
+          - failed
+          - cancelled
         generation:
           type: integer
           minimum: 1
           maximum: 2147483647
         errorCode:
           type:
-            - string
-            - "null"
+          - string
+          - 'null'
           maxLength: 80
         result:
           type:
-            - object
-            - "null"
+          - object
+          - 'null'
           additionalProperties: true
         createdAt:
           type: string
@@ -24022,14 +24350,14 @@ components:
           type: string
           format: date-time
       required:
-        - id
-        - kind
-        - status
-        - generation
-        - errorCode
-        - result
-        - createdAt
-        - updatedAt
+      - id
+      - kind
+      - status
+      - generation
+      - errorCode
+      - result
+      - createdAt
+      - updatedAt
     DiscordClaimedCommand:
       type: object
       additionalProperties: false
@@ -24041,38 +24369,40 @@ components:
         kind:
           type: string
           enum:
-            - menu.publish
-            - welcome.test
-            - sync.all
-            - announcement.publish
-            - announcement.refresh
-            - announcement.reping
-            - timeout.release
-            - join.retry
-            - announcement.repost
-            - bulk.preview
-            - bulk.execute
+          - menu.publish
+          - welcome.test
+          - sync.all
+          - announcement.publish
+          - announcement.refresh
+          - announcement.reping
+          - timeout.release
+          - join.retry
+          - announcement.repost
+          - bulk.preview
+          - bulk.execute
+          - moderation.retry
+          - cleanup.retry
         status:
           type: string
           enum:
-            - pending
-            - running
-            - succeeded
-            - failed
-            - cancelled
+          - pending
+          - running
+          - succeeded
+          - failed
+          - cancelled
         generation:
           type: integer
           minimum: 1
           maximum: 2147483647
         errorCode:
           type:
-            - string
-            - "null"
+          - string
+          - 'null'
           maxLength: 80
         result:
           type:
-            - object
-            - "null"
+          - object
+          - 'null'
           additionalProperties: true
         createdAt:
           type: string
@@ -24093,18 +24423,18 @@ components:
           type: string
           format: date-time
       required:
-        - id
-        - kind
-        - status
-        - generation
-        - errorCode
-        - result
-        - createdAt
-        - updatedAt
-        - payload
-        - requestKey
-        - claimToken
-        - leaseUntil
+      - id
+      - kind
+      - status
+      - generation
+      - errorCode
+      - result
+      - createdAt
+      - updatedAt
+      - payload
+      - requestKey
+      - claimToken
+      - leaseUntil
     DiscordCase:
       type: object
       additionalProperties: false
@@ -24132,38 +24462,38 @@ components:
           minimum: 0
           maximum: 2147483647
         configSnapshot:
-          $ref: "#/components/schemas/DiscordSettings"
+          $ref: '#/components/schemas/DiscordSettings'
         action:
           type: string
           enum:
-            - ban
-            - timeout
-            - exempt
+          - ban
+          - timeout
+          - exempt
         status:
           type: string
           enum:
-            - pending
-            - applied
-            - failed
-            - released
-            - exempt
+          - pending
+          - applied
+          - failed
+          - released
+          - exempt
         occurredAt:
           type: string
           format: date-time
         timeoutUntil:
           type:
-            - string
-            - "null"
+          - string
+          - 'null'
           format: date-time
         releasedAt:
           type:
-            - string
-            - "null"
+          - string
+          - 'null'
           format: date-time
         cleanup:
           type:
-            - object
-            - "null"
+          - object
+          - 'null'
           additionalProperties: true
         createdAt:
           type: string
@@ -24171,22 +24501,37 @@ components:
         updatedAt:
           type: string
           format: date-time
+        releaseRequestedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        executionVersion:
+          type: integer
+          minimum: 1
+          default: 1
+        executionPending:
+          type: boolean
+          default: false
       required:
-        - id
-        - triggerId
-        - guildId
-        - memberId
-        - roleIds
-        - configRevision
-        - configSnapshot
-        - action
-        - status
-        - occurredAt
-        - timeoutUntil
-        - releasedAt
-        - cleanup
-        - createdAt
-        - updatedAt
+      - id
+      - triggerId
+      - guildId
+      - memberId
+      - roleIds
+      - configRevision
+      - configSnapshot
+      - action
+      - status
+      - occurredAt
+      - timeoutUntil
+      - releasedAt
+      - cleanup
+      - createdAt
+      - updatedAt
+      - releaseRequestedAt
+      - executionVersion
+      - executionPending
     DiscordEvidence:
       type: object
       additionalProperties: false
@@ -24291,62 +24636,62 @@ components:
           minimum: 0
           maximum: 2147483647
         settings:
-          $ref: "#/components/schemas/DiscordSettings"
+          $ref: '#/components/schemas/DiscordSettings'
         schemaVersion:
           type: integer
           enum:
-            - 1
+          - 2
         retention:
-          $ref: "#/components/schemas/DiscordRetention"
+          $ref: '#/components/schemas/DiscordRetention'
         metadata:
           type:
-            - object
-            - "null"
+          - object
+          - 'null'
           additionalProperties: true
         lastSeenAt:
           type:
-            - string
-            - "null"
+          - string
+          - 'null'
           format: date-time
         health:
           type: string
         botVersion:
           type:
-            - string
-            - "null"
+          - string
+          - 'null'
           maxLength: 100
         updatedAt:
           type:
-            - string
-            - "null"
+          - string
+          - 'null'
           format: date-time
         metadataObservedAt:
           type:
-            - string
-            - "null"
+          - string
+          - 'null'
           format: date-time
         diagnosticsReportedAt:
           type:
-            - string
-            - "null"
+          - string
+          - 'null'
           format: date-time
         diagnostics:
           anyOf:
-            - $ref: "#/components/schemas/DiscordDiagnostics"
-            - type: "null"
+          - $ref: '#/components/schemas/DiscordDiagnostics'
+          - type: 'null'
       required:
-        - revision
-        - appliedRevision
-        - settings
-        - schemaVersion
-        - metadata
-        - lastSeenAt
-        - health
-        - botVersion
-        - updatedAt
-        - metadataObservedAt
-        - diagnosticsReportedAt
-        - diagnostics
+      - revision
+      - appliedRevision
+      - settings
+      - schemaVersion
+      - metadata
+      - lastSeenAt
+      - health
+      - botVersion
+      - updatedAt
+      - metadataObservedAt
+      - diagnosticsReportedAt
+      - diagnostics
     DiscordMember:
       type: object
       additionalProperties: false
@@ -24363,7 +24708,9 @@ components:
           type: string
           pattern: ^[0-9]{17,20}$
         username:
-          type: string
+          type:
+          - string
+          - 'null'
           maxLength: 50
         nameRevision:
           type: integer
@@ -24371,16 +24718,16 @@ components:
           maximum: 2147483647
         userRank:
           type:
-            - object
-            - "null"
+          - object
+          - 'null'
           additionalProperties: false
           properties:
             retired:
               type: boolean
             currentRank:
               type:
-                - object
-                - "null"
+              - object
+              - 'null'
               additionalProperties: false
               properties:
                 id:
@@ -24392,19 +24739,19 @@ components:
                 abbreviation:
                   type: string
               required:
-                - id
-                - name
-                - abbreviation
+              - id
+              - name
+              - abbreviation
           required:
-            - retired
-            - currentRank
+          - retired
+          - currentRank
       required:
-        - id
-        - userId
-        - discordId
-        - username
-        - nameRevision
-        - userRank
+      - id
+      - userId
+      - discordId
+      - username
+      - nameRevision
+      - userRank
     User:
       type: object
       properties:

@@ -32,6 +32,7 @@ export async function PATCH(request: Request, context: Context) {
         const { settings } = decode(integration?.settings);
         const desiredRole = parsed.data.discordRoleId ?? before?.discordRoleId;
         if ((parsed.data.isActive ?? before?.isActive ?? true) && settings.guildId === ids.guildId && settings.menus.some(menu => menu.entries.some(entry => entry.roleId === desiredRole))) return apiError(422, 'validation_failed', 'Reaction-menu roles cannot become managed rank roles.');
+        if ((parsed.data.isActive ?? before?.isActive ?? true) && settings.guildId === ids.guildId && (settings.defaultRoleIds as string[] | undefined)?.includes(desiredRole!)) return apiError(422, 'validation_failed', 'Default join roles cannot become managed rank roles.');
         const after = before
           ? await tx.rankDiscordRole.update({ where, data: parsed.data, select: discordRankSelect })
           : await tx.rankDiscordRole.create({ data: { rankId: ids.rankId, guildId: ids.guildId, discordRoleId: parsed.data.discordRoleId!, ...(parsed.data.isActive !== undefined ? { isActive: parsed.data.isActive } : {}) }, select: discordRankSelect });

@@ -190,7 +190,17 @@ test('bot reports show exhausted join-role failures separately from queued actio
   }
 });
 
-test('diagnostics show incompatible schemas and missing Discord capabilities', async ({page, login, db}) => {
+test('diagnostics warn when a legacy bot only supports schema version 1', async ({page, login, db}) => {
+  await db.discordIntegration.update({where: {id: 1}, data: {
+    diagnosticsReportedAt: new Date(),
+    diagnostics: {configRevision: 1, supportedSchemaVersions: [1], pendingCount: 0, failedCount: 0, issues: [], permissions: []},
+  }});
+  await login();
+  await page.goto('/admin/discord');
+  await expect(page.getByText('The bot does not support this configuration schema.', {exact: false})).toBeVisible();
+});
+
+test('diagnostics accept schema version 2 and still show missing Discord capabilities', async ({page, login, db}) => {
   await db.discordIntegration.update({where: {id: 1}, data: {
     metadataObservedAt: new Date(), diagnosticsReportedAt: new Date(),
     diagnostics: {configRevision: 1, supportedSchemaVersions: [2], pendingCount: 1, failedCount: 2,
@@ -199,8 +209,8 @@ test('diagnostics show incompatible schemas and missing Discord capabilities', a
   await login();
   await page.goto('/admin/discord');
   await expect(page.getByRole('heading', {name: 'Bot diagnostics'})).toBeVisible();
-  await expect(page.getByText('The bot does not support this configuration schema.', {exact: false})).toBeVisible();
   await expect(page.getByText('error: role_hierarchy · defaultRoleIds')).toBeVisible();
+  await expect(page.getByText('The bot does not support this configuration schema.', {exact: false})).toHaveCount(0);
   await page.getByText('Discord permissions and capabilities', {exact: true}).click();
   await expect(page.getByText('manage_roles: Missing')).toBeVisible();
 });

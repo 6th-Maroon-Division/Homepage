@@ -19,7 +19,7 @@ const memberId = '234567890123456789';
 const roleId = '345678901234567890';
 const channelId = '456789012345678901';
 const triggerId = '567890123456789012';
-const mc = { id: 1, guildId, memberId, triggerId, occurredAt: now, configRevision: 1, action: 'timeout', status: 'applied', timeoutUntil: new Date(now.getTime() + 86400000), releasedAt: null };
+const mc = { executionVersion: 1, releaseRequestedAt: null, execution: {token: 'execution-one', ownerId: 9, phase: 'reserved'}, id: 1, guildId, memberId, triggerId, occurredAt: now, configRevision: 1, action: 'timeout', status: 'applied', timeoutUntil: new Date(now.getTime() + 86400000), releasedAt: null };
 const attachment = { name: 'evidence.txt', contentType: 'text/plain', dataBase64: 'dGVzdA==' };
 const er = { id: 1, caseId: 1, messageId: triggerId, channelId, authorId: memberId, sentAt: now, content: 'private evidence', attachments: [attachment], capturedAt: now, expiresAt: new Date(now.getTime() + RECOVERY_MS), indefinite: false, deletedAt: null, recoverUntil: null, purgedAt: null, version: 1 };
 const req = (method = 'GET', body: unknown = {}, bot = false, query = '') => new Request(`http://localhost/api/discord/evidence${query}`, { method, headers: bot ? { authorization: 'Bearer token' } : {}, ...(method === 'GET' ? {} : { body: JSON.stringify(body) }) });
@@ -56,7 +56,7 @@ afterEach(() => vi.useRealTimers());
 describe('moderation credentials and independent capabilities', () => {
   it('requires bot authentication for case creation, updates, and evidence capture', async () => {
     expect((await intake(req('POST', trigger))).status).toBe(403);
-    expect((await updateCase(req('PATCH', { status: 'applied' }), ctx())).status).toBe(403);
+    expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status: 'applied' }), ctx())).status).toBe(403);
     expect((await capture(req('POST', upload))).status).toBe(403);
   });
   it('rejects missing and revoked credentials', async () => {
@@ -104,7 +104,7 @@ describe('honeypot case decisions and release', () => {
   it('does not punish an exempt/released case or downgrade a confirmed punishment', async () => {
     for (const overrides of [{ action: 'exempt' }, { releasedAt: now }, { status: 'applied' }]) {
       mocks.db.discordModerationCase.findUnique.mockResolvedValue({ ...mc, ...overrides });
-      expect((await updateCase(req('PATCH', { status: 'failed' }, true), ctx())).status).toBe(409);
+      expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status: 'failed' }, true), ctx())).status).toBe(409);
     }
   });
   it('queues early release without pretending the timeout is already released', async () => {
@@ -112,7 +112,7 @@ describe('honeypot case decisions and release', () => {
     grants('discord:timeout_release');
     expect((await release(req('POST', { requestKey: 'release-one' }), ctx())).status).toBe(202);
     expect(mocks.db.discordCommand.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'timeout.release', payload: { caseId: 1, memberId, guildId } }) });
-    expect(mocks.db.discordModerationCase.update).not.toHaveBeenCalled();
+    expect(mocks.db.discordModerationCase.update).toHaveBeenCalledWith({where: {id: 1}, data: {releaseRequestedAt: now, executionVersion: {increment: 1}}});
   });
   it.each(['pending', 'applied', 'failed', 'released'])('reports cleanup independently of %s punishment', async status => {
     const existing = { ...mc, status, releasedAt: status === 'released' ? now : null };
@@ -131,7 +131,7 @@ describe('honeypot case decisions and release', () => {
       expect((await updateCase(req('PATCH', payload, true), ctx())).status).toBe(422);
     }
     mocks.db.discordModerationCase.findUnique.mockResolvedValue({ ...mc, status: 'released', releasedAt: now });
-    expect((await updateCase(req('PATCH', { status: 'applied', cleanup: { deleted: 1 } }, true), ctx())).status).toBe(409);
+    expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status: 'applied', cleanup: { deleted: 1 } }, true), ctx())).status).toBe(409);
     expect(mocks.db.discordModerationCase.update).not.toHaveBeenCalled();
   });
   it('rejects release for bans and already released timeouts', async () => {
@@ -236,25 +236,25 @@ describe('moderation validation and delivery outcomes', () => {
     expect((await intake(req('POST', trigger, true))).status).toBe(409);
   });
   it('validates cleanup receipts and status', async () => {
-    expect((await updateCase(req('PATCH', { status: 'invalid' }, true),ctx())).status).toBe(422);
+    expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status: 'invalid' }, true),ctx())).status).toBe(422);
     for (const cleanup of [null,{other:1},{scanned:-1},{messages:'bad'},{messages:[null]},{messages:[{messageId:triggerId,status:'deleted',extra:1}]},{messages:[{messageId:'bad',status:'deleted'}]},{messages:[{messageId:triggerId,status:'bad'}]},{messages:[{messageId:triggerId,status:'failed',errorCode:4}]},{messages:[{messageId:triggerId,status:'failed',errorCode:'BAD!'}]}]) {
-      expect((await updateCase(req('PATCH',{status:'applied',cleanup},true),ctx())).status).toBe(422);
+      expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status:'applied',cleanup},true),ctx())).status).toBe(422);
     }
   });
   it('accepts applied timeout receipts only for configured minimum duration', async () => {
     mocks.db.discordModerationCase.findUnique.mockResolvedValue({...mc, configSnapshot:{timeoutHours:48}});
     const appliedAt=now.toISOString(), timeoutUntil=new Date(now.getTime()+48*3600000).toISOString();
-    expect((await updateCase(req('PATCH',{status:'applied',appliedAt,timeoutUntil,cleanup:{scanned:1,messages:[{messageId:triggerId,status:'deleted'},{messageId:triggerId,status:'failed',errorCode:'missing_permission'}]}},true),ctx())).status).toBe(200);
+    expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status:'applied',appliedAt,timeoutUntil,cleanup:{scanned:1,messages:[{messageId:triggerId,status:'deleted'},{messageId:triggerId,status:'failed',errorCode:'missing_permission'}]}},true),ctx())).status).toBe(200);
     for(const changes of [{appliedAt:new Date(now.getTime()+60001).toISOString()},{appliedAt:new Date(now.getTime()-1).toISOString()},{timeoutUntil:new Date(now.getTime()+24*3600000).toISOString()}]) {
-      expect((await updateCase(req('PATCH',{status:'applied',appliedAt,timeoutUntil,...changes},true),ctx())).status).toBe(422);
+      expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status:'applied',appliedAt,timeoutUntil,...changes},true),ctx())).status).toBe(422);
     }
   });
   it('accepts ban and failed delivery receipts and rejects missing cases', async () => {
     mocks.db.discordModerationCase.findUnique.mockResolvedValue({...mc,action:'ban',status:'pending'});
-    expect((await updateCase(req('PATCH',{status:'applied'},true),ctx())).status).toBe(200);
-    expect((await updateCase(req('PATCH',{status:'failed'},true),ctx())).status).toBe(200);
+    expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status:'applied'},true),ctx())).status).toBe(200);
+    expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status:'failed'},true),ctx())).status).toBe(200);
     mocks.db.discordModerationCase.findUnique.mockResolvedValue(null);
-    expect((await updateCase(req('PATCH',{status:'applied'},true),ctx())).status).toBe(404);
+    expect((await updateCase(req('PATCH', {executionToken: 'execution-one', status:'applied'},true),ctx())).status).toBe(404);
     expect((await release(req('POST',{requestKey:'release-one'}),ctx())).status).toBe(404);
   });
   it('deduplicates release queue and rejects conflicting requests or expired timeouts', async () => {

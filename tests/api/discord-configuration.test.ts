@@ -280,3 +280,17 @@ it('paginates immutable behavioral history and requires configuration permission
   grant('discord:view');
   expect((await history(req('config/history'))).status).toBe(403);
 });
+
+
+it('rejects managed rank roles in default join assignments without saving configuration', async () => {
+  mocks.db.rankDiscordRole.findMany.mockResolvedValue([{discordRoleId: roleId}]);
+  expect((await PUT(req('config', 'PUT', {revision: 4, settings: {...settings(), defaultRoleIds: [roleId]}}))).status).toBe(422);
+  expect(mocks.db.discordIntegration.upsert).not.toHaveBeenCalled();
+  expect(mocks.db.botEvent.create).not.toHaveBeenCalled();
+});
+
+it('matches the shared website/bot semantic configuration fixtures', async () => {
+  const {readFileSync}=await import('node:fs');
+  const cases=JSON.parse(readFileSync('contracts/discord-settings-cases.json','utf8')) as {name:string;patch:Record<string,unknown>;valid:boolean}[];
+  for(const entry of cases)expect(!!parseSettings({...defaultSettings(),...entry.patch}).data,entry.name).toBe(entry.valid);
+});

@@ -7,6 +7,7 @@ import { Prisma } from '@/generated/prisma/client';
 import { defaultSettings } from '@/lib/discord/config';
 import { POST as report, GET as operations } from '@/app/api/discord/operations/route';
 import { POST as complete } from '@/app/api/discord/commands/[id]/complete/route';
+import { POST as renewLease } from '@/app/api/discord/commands/[id]/lease/route';
 import { GET as menus } from '@/app/api/discord/menu-messages/route';
 import { GET as announcements } from '@/app/api/discord/announcements/route';
 import { POST as createCase } from '@/app/api/discord/cases/route';
@@ -96,4 +97,23 @@ test('a honeypot ban cancels already claimed join-role retries in the same trans
   const command = await prisma.discordCommand.create({data: {requestKey: 'recovery-join-ban', kind: 'join.retry', payload: {memberId, guildId, operationId: 1, configRevision: 1}, permission: 'discord:configure', status: 'running', claimedBy: tokenId, claimToken: 'join-claim', leaseUntil: new Date(Date.now() + 300000)}});
   expect((await createCase(req('cases', 'POST', {triggerId: '980000000000000100', guildId, memberId, roleIds: [], configRevision: 1, occurredAt: new Date().toISOString()}))).status).toBe(201);
   expect(await prisma.discordCommand.findUnique({where: {id: command.id}})).toMatchObject({status: 'cancelled', errorCode: 'honeypot_ban', claimToken: null, leaseUntil: null});
+});
+
+
+test('lease renewal commits revocation cancellation and fences later completion', async () => {
+  const permission = await prisma.permission.upsert({where: {key: 'discord:configure'}, create: {key: 'discord:configure'}, update: {}});
+  const requester = await prisma.user.create({data: {username: 'Synthetic lease requester', userPermissions: {create: {permissionId: permission.id, value: 1}}}});
+  const command = await prisma.discordCommand.create({data: {requestKey: 'integration-revoked-lease', kind: 'welcome.test', payload: {}, permission: 'discord:configure', requestedBy: requester.id, status: 'running', claimedBy: tokenId, claimToken: 'revocation-claim', leaseUntil: new Date(Date.now()+300000)}});
+  const credentials = {claimToken: command.claimToken, generation: command.generation};
+  expect((await renewLease(req('lease', 'POST', credentials), ctx(command.id))).status).toBe(200);
+  await prisma.userPermission.deleteMany({where: {userId: requester.id}});
+  expect((await renewLease(req('lease', 'POST', credentials), ctx(command.id))).status).toBe(409);
+  expect(await prisma.discordCommand.findUniqueOrThrow({where: {id: command.id}})).toMatchObject({status: 'cancelled', errorCode: 'permission_revoked', claimToken: null, leaseUntil: null});
+  expect((await complete(req('complete', 'POST', {...credentials, success: true, result: {}}), ctx(command.id))).status).toBe(409);
+});
+
+test('join renewal cancels changed configuration in the database', async () => {
+  const command = await prisma.discordCommand.create({data: {requestKey: 'integration-stale-join-lease', kind: 'join.retry', payload: {guildId, memberId: '980000000000000555', configRevision: 9999}, permission: 'discord:configure', requestedBy: admin, status: 'running', claimedBy: tokenId, claimToken: 'stale-join-claim', leaseUntil: new Date(Date.now()+300000)}});
+  expect((await renewLease(req('lease', 'POST', {claimToken: command.claimToken, generation: command.generation}), ctx(command.id))).status).toBe(409);
+  expect(await prisma.discordCommand.findUniqueOrThrow({where: {id: command.id}})).toMatchObject({status: 'cancelled', errorCode: 'configuration_changed', claimToken: null, leaseUntil: null});
 });

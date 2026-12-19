@@ -10,7 +10,7 @@ export function configuration(request:Request, method:'GET'|'PUT'|'PATCH') {
     query(request); anyDiscord(p);
     if(method==='GET') {
       const {row,settings,retention}=await integration();
-      return apiSuccess({revision:row?.revision??0,appliedRevision:row?.appliedRevision??0,settings,schemaVersion:1,
+      return apiSuccess({revision:row?.revision??0,appliedRevision:row?.appliedRevision??0,settings,schemaVersion:2,
         ...(hasApiPermission(p.permissions,'discord:evidence_retention')||hasApiPermission(p.permissions,'discord:evidence_view')?{retention}:{}),
         updatedAt:row?.updatedAt?.toISOString()??null,metadataObservedAt:row?.metadataObservedAt?.toISOString()??null,diagnostics:row?.diagnostics??null,diagnosticsReportedAt:row?.diagnosticsReportedAt?.toISOString()??null,metadata:row?.metadata??null,lastSeenAt:row?.lastSeenAt?.toISOString()??null,health:row?.health??'not_connected',botVersion:row?.botVersion??null});
     }
@@ -28,6 +28,7 @@ export function configuration(request:Request, method:'GET'|'PUT'|'PATCH') {
         const error=inventoryError(settings,old.row?.metadata,old.row?.metadataObservedAt); if(error) fail(422,error);
         const rankRoles=await tx.rankDiscordRole.findMany({where:{guildId:String(settings.guildId),isActive:true},select:{discordRoleId:true}});
         if(settings.menus.some(m=>m.entries.some(e=>rankRoles.some(r=>r.discordRoleId===e.roleId)))) fail(422,'Managed rank roles cannot be self-assigned through a menu.');
+        if((settings.defaultRoleIds as string[]).some(id=>rankRoles.some(r=>r.discordRoleId===id))) fail(422,'Managed rank roles cannot be assigned as default join roles.');
       }
       const result=await tx.discordIntegration.upsert({where:{id:1},create:{id:1,revision:1,settings:json({settings,retention})},update:{revision:{increment:1},settings:json({settings,retention})}});
       if(old.row && old.row.revision>0) await tx.discordConfigurationRevision.upsert({where:{revision:old.row.revision},create:{revision:old.row.revision,settings:json(old.settings)},update:{}});
